@@ -1445,7 +1445,9 @@ function ns.BuildPlan(rows, player)
     if dbReady and type(handoff) == "table" then
         local pending = {}
         for acceptId, fromId in pairs(handoff) do
-            if not addedFollow[acceptId] and ns.FollowupReserved(acceptId, fromId, inLog) then
+            -- A chain picked from the quest list emits itself. Handoff must not add it again.
+            local catalogOwned = type(ns.CatalogOwns) == "function" and ns.CatalogOwns(acceptId, inLog)
+            if not catalogOwned and not addedFollow[acceptId] and ns.FollowupReserved(acceptId, fromId, inLog) then
                 pending[#pending + 1] = acceptId
             end
         end
@@ -1482,6 +1484,84 @@ function ns.BuildPlan(rows, player)
                 end
                 previousId = acceptId
                 previousTurnin = followTurnin
+            end
+        end
+    end
+
+    -- Quests picked before they are in the log. The chain starts at the first quest that is not done yet.
+    if dbReady and type(ns.PickedRoots) == "function" then
+        for _, rootId in ipairs(ns.PickedRoots()) do
+            local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(rootId) or nil
+            local ids = chain and chain.ids or { rootId }
+            local logged = false
+            for _, id in ipairs(ids) do
+                if inLog[id] and not (ns.IsQuestDone and ns.IsQuestDone(id)) then
+                    logged = true
+                    break
+                end
+            end
+            if not logged then
+                local startId
+                if type(ns.FirstOpenQuest) == "function" then
+                    startId = ns.FirstOpenQuest(ids, ns.IsQuestDone)
+                else
+                    startId = rootId
+                end
+                local missing = startId and type(ns.OutsideMissing) == "function" and ns.OutsideMissing(startId, ids, inLog) or nil
+                local cutoff = chain and ns.ChainCutoff and ns.ChainCutoff(rootId, chain) or startId
+                local startPos, cutoffPos
+                for index, id in ipairs(ids) do
+                    if id == startId then startPos = index end
+                    if id == cutoff then cutoffPos = index end
+                end
+                local prefixDone = startPos and cutoffPos and cutoffPos < startPos
+                if startId and not prefixDone and not addedFollow[startId] and (not missing or #missing == 0) then
+                    local previousId, previousTurnin
+                    local started = false
+                    for _, id in ipairs(ids) do
+                        if not started then
+                            if id == startId then started = true end
+                        end
+                        if started then
+                            if id ~= startId then
+                                local allowed = ns.FollowupId({ nextId = id }, inLog)
+                                if not allowed or addedFollow[id] then break end
+                            end
+                            if type(ns.OutsideMissing) == "function" and #ns.OutsideMissing(id, ids, inLog) > 0 then
+                                break
+                            end
+                            addedFollow[id] = true
+                            local followName = ns.QuestName(id) or ("Quest " .. id)
+                            local spec = {
+                                player = player,
+                                questName = followName,
+                                lines = {},
+                                -- planned keeps the accept step without marking the quest as a log handoff.
+                                planned = true,
+                                afterTurnin = previousTurnin and previousId or nil,
+                                afterAccept = (previousId and not previousTurnin) and previousId or nil,
+                                acceptOnly = ns.IsAcceptOnly and ns.IsAcceptOnly(id) and true or nil,
+                            }
+                            local ok, followStops = pcall(ns.CollectStops, id, spec)
+                            if not ok or type(followStops) ~= "table" then break end
+                            if previousTurnin then
+                                attachFollowup(previousTurnin, followStops, followName, id)
+                            end
+                            countObjectives(followStops, objCount)
+                            local followTurnin
+                            for _, stop in ipairs(followStops) do
+                                -- planned keeps rememberHandoffs from treating this chain as a log gap.
+                                stop.planned = true
+                                stop.note = stop.note or "not in the log yet"
+                                stops[#stops + 1] = stop
+                                if stop.kind == "turnin" then followTurnin = stop end
+                            end
+                            previousId = id
+                            previousTurnin = followTurnin
+                            if id == cutoff then break end
+                        end
+                    end
+                end
             end
         end
     end

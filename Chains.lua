@@ -278,6 +278,7 @@ function ns.AcceptOnlyKept(questId, live)
     if type(live) == "table" and live[questId] then return true end
     local db = ns.CharDB()
     if type(db.handoff) == "table" and db.handoff[questId] ~= nil then return true end
+    if type(ns.PickedCovers) == "function" and ns.PickedCovers(questId) then return true end
     if type(live) ~= "table" then return false end
     for anchor in pairs(live) do
         local chain = ns.ChainInfo(anchor)

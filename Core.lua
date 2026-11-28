@@ -143,7 +143,7 @@ function ns.CharDB()
     if not ns.ready then
         return {
             tracked = {}, chain = {}, decided = {},
-            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {},
+            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {}, picked = {},
             autoTrack = true,
             navigating = false, guideShown = false,
         }
@@ -163,7 +163,9 @@ function ns.CharDB()
     if type(db.skipped) ~= "table" then db.skipped = {} end
     if type(db.aside) ~= "table" then db.aside = {} end
     if type(db.acceptOnly) ~= "table" then db.acceptOnly = {} end
+    if type(db.picked) ~= "table" then db.picked = {} end
     if type(db.handoff) ~= "table" then db.handoff = {} end
+    if db.hideCompleted == nil then db.hideCompleted = true end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
         db.legacyMode = db.mode
     end
@@ -274,6 +276,9 @@ function ns.DropQuestLine(questId)
     if type(db.acceptOnly) == "table" then
         for id in pairs(ids) do db.acceptOnly[id] = nil end
     end
+    if type(db.picked) == "table" then
+        for id in pairs(ids) do db.picked[id] = nil end
+    end
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -332,6 +337,7 @@ function ns.ResetGuide()
         for key in pairs(db.aside) do db.aside[key] = nil end
     end
     db.acceptOnly = {}
+    db.picked = {}
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -466,13 +472,17 @@ local function pruneSaved(rows)
     local function excluded(questId)
         return db.tracked[questId] == false and db.decided[questId] == true
     end
+    local function covers(questId)
+        return type(ns.PickedCovers) == "function" and ns.PickedCovers(questId)
+    end
     for _, bucket in ipairs({
         db.tracked, db.chain, db.decided, db.ignored, db.selected, db.chainOff, db.chainThrough,
     }) do
         for questId in pairs(bucket) do
             -- An explicit exclusion has to survive leaving the log, or the next
             -- accept looks like a brand-new quest and auto-add puts it back.
-            if not live[questId] and not excluded(questId) then bucket[questId] = nil end
+            -- A quest picked from the catalog is not in the log yet, and neither is its chain.
+            if not live[questId] and not excluded(questId) and not covers(questId) then bucket[questId] = nil end
         end
     end
     if type(db.acceptOnly) == "table" and type(ns.AcceptOnlyKept) == "function" then
@@ -883,6 +893,7 @@ local function classifyRemovals(reasons)
         else
             abandon = true
             dropHandoffFrom(questId)
+            if type(ns.ReleasePicked) == "function" then ns.ReleasePicked(questId) end
         end
     end
     if reasons.removed and not reasons.turnin then
@@ -899,10 +910,11 @@ local function rememberHandoffs(plan, rows)
     end
     local found = {}
     for _, stop in ipairs(plan and plan.steps or {}) do
-        if stop.kind == "turnin" and type(stop.acceptId) == "number"
+        if stop.kind == "turnin" and not stop.planned and type(stop.acceptId) == "number"
             and ns.FollowupReserved(stop.acceptId, stop.questId, live) then
             found[stop.acceptId] = stop.questId
-        elseif stop.kind == "accept" and type(stop.questId) == "number" and not found[stop.questId] then
+        elseif stop.followup and not stop.planned and stop.kind == "accept"
+            and type(stop.questId) == "number" and not found[stop.questId] then
             local fromId = stop.afterTurnin
             if type(fromId) ~= "number" or fromId <= 0 then fromId = stop.questId end
             if ns.FollowupReserved(stop.questId, fromId, live) then
@@ -990,6 +1002,9 @@ function ns.Refresh(reasons)
     end
 
     pruneSaved(rows)
+    local liveIds = {}
+    for _, row in ipairs(rows) do liveIds[row.id] = true end
+    ns.liveQuestIds = liveIds
     for _, row in ipairs(rows) do ns.DecideQuest(row.id) end
     classifyRemovals(reasons)
     if takeSnapshot(rows) then reasons.objective = true end
@@ -1098,6 +1113,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if ns.PlaceMinimap then ns.PlaceMinimap() end
     elseif event == "PLAYER_LOGIN" then
         ns.OpenDatabase()
+        if ns.StartCatalog then ns.StartCatalog() end
         ns.RestoreGuide()
         ns.RequestRefresh("login")
     elseif event == "PLAYER_LEAVING_WORLD" then
@@ -1124,8 +1140,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if type(deferred) == "table" then ns.Refresh(deferred) end
     elseif event == "QUEST_ACCEPTED" then
         noteAccepted(eventQuestId(arg1, arg2))
+        if ns.RelinkCatalog then ns.RelinkCatalog() end
         ns.RequestRefresh("accept")
     elseif event == "QUEST_TURNED_IN" then
+        if ns.RelinkCatalog then ns.RelinkCatalog() end
         ns.RequestRefresh("turnin")
     elseif event == "QUEST_REMOVED" then
         local removedId = eventQuestId(arg1, arg2)
@@ -1170,6 +1188,7 @@ SlashCmdList.CLEARTHELOG = function(message)
         db.tracked, db.chain, db.decided = {}, {}, {}
         db.ignored, db.selected, db.chainOff, db.chainThrough = {}, {}, {}, {}
         db.acceptOnly = {}
+        db.picked = {}
         db.legacyMode = nil
         db.mode = nil
         ns.Say("Quest selection reset. Quests in your log are in the guide again.")

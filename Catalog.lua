@@ -1,0 +1,771 @@
+local _, ns = ...
+
+local SCAN_BUDGET = 400
+
+local function absId(value)
+    if type(value) ~= "number" or value == 0 then return nil end
+    if value < 0 then return -value end
+    return value
+end
+
+-- A prerequisite that belongs to this chain is not an outside requirement.
+-- preQuestGroup must all be met. preQuestSingle is met by any one of them.
+function ns.MissingOutside(prereq, chainSet, satisfied)
+    local missing, seen = {}, {}
+    local function add(id)
+        if type(id) ~= "number" or id <= 0 or seen[id] then return end
+        if type(chainSet) == "table" and chainSet[id] then return end
+        if type(satisfied) == "function" and satisfied(id) then return end
+        seen[id] = true
+        missing[#missing + 1] = id
+    end
+    if type(prereq) ~= "table" then return missing end
+    if type(prereq.parent) == "number" then add(prereq.parent) end
+    if type(prereq.group) == "table" then
+        for _, id in ipairs(prereq.group) do add(id) end
+    end
+    if type(prereq.single) == "table" and prereq.single[1] ~= nil then
+        local covered = false
+        for _, id in ipairs(prereq.single) do
+            if (type(chainSet) == "table" and chainSet[id]) or (type(satisfied) == "function" and satisfied(id)) then
+                covered = true
+                break
+            end
+        end
+        if not covered then
+            for _, id in ipairs(prereq.single) do add(id) end
+        end
+    end
+    table.sort(missing)
+    return missing
+end
+
+function ns.FirstOpenQuest(ids, done)
+    if type(ids) ~= "table" then return nil end
+    for _, id in ipairs(ids) do
+        if type(id) == "number" and not (type(done) == "function" and done(id)) then return id end
+    end
+    return nil
+end
+
+-- Digits match a quest id exactly. Other text matches a name or the zone.
+function ns.CatalogMatch(query, names, ids, zoneName)
+    if type(query) ~= "string" then return true end
+    query = query:match("^%s*(.-)%s*$") or ""
+    if query == "" then return true end
+    local folded = query:lower()
+    if type(zoneName) == "string" and zoneName:lower():find(folded, 1, true) then return true end
+    if type(names) == "table" then
+        for _, name in ipairs(names) do
+            if type(name) == "string" and name:lower():find(folded, 1, true) then return true end
+        end
+    end
+    if query:match("^%d+$") and type(ids) == "table" then
+        local id = tonumber(query)
+        for _, questId in ipairs(ids) do
+            if questId == id then return true end
+        end
+    end
+    return false
+end
+
+-- A dungeon matches only while the player is in that dungeon, not its parent zone.
+function ns.ZoneMatches(questArea, playerArea, dungeon, groupOf)
+    if type(questArea) ~= "number" or questArea == 0 then return false end
+    if type(playerArea) ~= "number" or playerArea == 0 then return false end
+    if questArea == playerArea then return true end
+    local playerGroup = type(groupOf) == "function" and groupOf(playerArea) or nil
+    if playerGroup == questArea then return true end
+    if dungeon then return false end
+    local questGroup = type(groupOf) == "function" and groupOf(questArea) or nil
+    if questGroup == playerArea then return true end
+    return false
+end
+
+local sortNames
+
+local function prettyKey(key)
+    local words = key:gsub("_", " "):lower()
+    return (words:gsub("(%a)([%w']*)", function(head, tail) return head:upper() .. tail end))
+end
+
+function ns.SortCategoryName(sortId)
+    if type(sortId) ~= "number" or sortId >= 0 then return nil end
+    if not sortNames then
+        sortNames = {}
+        local keys = type(LibQuestieDB) == "table" and LibQuestieDB.Enum and LibQuestieDB.Enum.sortKeys
+        if type(keys) == "table" then
+            for key, value in pairs(keys) do
+                if type(key) == "string" and type(value) == "number" then
+                    sortNames[value] = prettyKey(key)
+                end
+            end
+        end
+    end
+    return sortNames[sortId]
+end
+
+-- Normal zones first, by the lowest quest level. Dungeons and categories follow, by name.
+function ns.CatalogPlacement(zoneOrSort, dungeon)
+    if type(zoneOrSort) ~= "number" or zoneOrSort == 0 or zoneOrSort < 0 then
+        local name = "No zone"
+        if type(zoneOrSort) == "number" and zoneOrSort < 0 then
+            name = ns.SortCategoryName(zoneOrSort) or ("Category " .. zoneOrSort)
+        end
+        return { rank = 2, name = name, zoneId = type(zoneOrSort) == "number" and zoneOrSort or 0 }
+    end
+    if dungeon then
+        return { rank = 2, name = "Dungeons", zoneId = zoneOrSort }
+    end
+    local name = type(ns.ZoneName) == "function" and ns.ZoneName(zoneOrSort) or ("Area " .. zoneOrSort)
+    if type(name) ~= "string" or name == "" then name = "Area " .. zoneOrSort end
+    return { rank = 1, name = name, zoneId = zoneOrSort }
+end
+
+function ns.CatalogGroups(rows)
+    local buckets, order = {}, {}
+    for _, row in ipairs(rows or {}) do
+        local key = row.groupName or "No zone"
+        local bucket = buckets[key]
+        if not bucket then
+            bucket = {
+                name = key,
+                rank = row.rank or 2,
+                minLevel = 0,
+                rows = {},
+            }
+            buckets[key] = bucket
+            order[#order + 1] = bucket
+        end
+        local level = row.level or 0
+        if level > 0 and (bucket.minLevel == 0 or level < bucket.minLevel) then
+            bucket.minLevel = level
+        end
+        if (row.rank or 2) < bucket.rank then bucket.rank = row.rank end
+        bucket.rows[#bucket.rows + 1] = row
+    end
+    table.sort(order, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if a.rank == 1 and a.minLevel ~= b.minLevel then return a.minLevel < b.minLevel end
+        if a.name == b.name then return false end
+        return a.name < b.name
+    end)
+    for _, bucket in ipairs(order) do
+        table.sort(bucket.rows, function(a, b)
+            local left, right = a.level or 0, b.level or 0
+            if left ~= right then return left < right end
+            local leftName, rightName = a.name or "", b.name or ""
+            if leftName == rightName then return (a.rootId or 0) < (b.rootId or 0) end
+            return leftName < rightName
+        end)
+    end
+    return order
+end
+
+function ns.QuestPrereq(questId)
+    local parent = type(ns.QuestNumber) == "function" and absId(ns.QuestNumber(questId, "parentQuest")) or nil
+    if parent and type(ns.QuestNumber) == "function" and ns.QuestNumber(parent, "breadcrumbForQuestId") == questId then
+        parent = nil
+    end
+    local function list(field)
+        local ids = {}
+        local raw = type(ns.QuestList) == "function" and ns.QuestList(questId, field) or nil
+        if type(raw) ~= "table" then return ids end
+        for _, value in ipairs(raw) do
+            local id = absId(value)
+            if id then ids[#ids + 1] = id end
+        end
+        return ids
+    end
+    return { parent = parent, group = list("preQuestGroup"), single = list("preQuestSingle") }
+end
+
+function ns.QuestSkillLine(questId)
+    if type(ns.QuestCall) ~= "function" then return nil end
+    local skill = ns.QuestCall(questId, "requiredSkill")
+    if type(skill) == "number" and skill > 0 then return skill end
+    if type(skill) == "table" then
+        local id = skill[1]
+        if type(id) == "number" and id > 0 then return id end
+    end
+    return nil
+end
+
+-- Nil means the profession API could not be read. Callers then hide profession quests.
+function ns.KnownProfessions()
+    if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return nil end
+    local known = {}
+    local slots = { GetProfessions() }
+    for _, index in ipairs(slots) do
+        if type(ns.Plain) == "function" then index = ns.Plain(index) end
+        if type(index) == "number" then
+            local result = { pcall(GetProfessionInfo, index) }
+            if result[1] then
+                local skill = result[8]
+                if type(ns.Plain) == "function" then skill = ns.Plain(skill) end
+                if type(skill) == "number" and skill > 0 then known[skill] = true end
+            end
+        end
+    end
+    return known
+end
+
+function ns.FactionAllows(faction)
+    if type(faction) ~= "string" or faction == "" or faction == "AH" then return true end
+    local side
+    if type(UnitFactionGroup) == "function" then
+        local ok, group = pcall(UnitFactionGroup, "player")
+        if ok and type(ns.Plain) == "function" then group = ns.Plain(group) end
+        if group == "Alliance" then side = "A"
+        elseif group == "Horde" then side = "H" end
+    end
+    if not side then return true end
+    return faction:find(side, 1, true) ~= nil
+end
+
+local function giverFaction(questId)
+    if type(ns.QuestCall) ~= "function" then return nil end
+    local started = ns.QuestCall(questId, "startedBy")
+    if type(started) ~= "table" or type(started[1]) ~= "table" then return nil end
+    if type(NpcDB) ~= "table" or type(NpcDB.friendlyToFaction) ~= "function" then return nil end
+    for _, npcId in ipairs(started[1]) do
+        if type(npcId) == "number" and npcId > 0 then
+            local ok, value = pcall(NpcDB.friendlyToFaction, npcId)
+            if ok and type(value) == "string" and value ~= "" then return value end
+        end
+    end
+    return nil
+end
+
+local function repeatableQuest(questId)
+    if type(ns.QuestCall) ~= "function" or type(ns.Band) ~= "function" then return false end
+    local flags = ns.QuestCall(questId, "specialFlags")
+    return type(flags) == "number" and ns.Band(flags, 1) ~= 0
+end
+
+function ns.IsPicked(rootId)
+    local picked = ns.CharDB().picked
+    return type(picked) == "table" and picked[rootId] == true
+end
+
+local function chainIdsOf(rootId)
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(rootId) or nil
+    if type(chain) == "table" and type(chain.ids) == "table" then return chain, chain.ids end
+    return nil, { rootId }
+end
+
+function ns.PickedCovers(questId)
+    if type(questId) ~= "number" then return false end
+    local picked = ns.CharDB().picked
+    if type(picked) ~= "table" then return false end
+    if picked[questId] then return true end
+    for anchor in pairs(picked) do
+        local _, ids = chainIdsOf(anchor)
+        for _, id in ipairs(ids) do
+            if id == questId then return true end
+        end
+    end
+    return false
+end
+
+-- True when this quest sits inside the included prefix of some picked chain.
+function ns.PickedIncludes(questId)
+    if type(questId) ~= "number" then return false end
+    local picked = ns.CharDB().picked
+    if type(picked) ~= "table" then return false end
+    for anchor in pairs(picked) do
+        local chain, ids = chainIdsOf(anchor)
+        local cutoff = chain and type(ns.ChainCutoff) == "function" and ns.ChainCutoff(anchor, chain) or anchor
+        for _, id in ipairs(ids) do
+            if id == questId then return true end
+            if id == cutoff then break end
+        end
+    end
+    return false
+end
+
+local function chainIdSet(ids)
+    local set = {}
+    for _, id in ipairs(ids or {}) do set[id] = true end
+    return set
+end
+
+function ns.OutsideMissing(questId, ids, inLog)
+    local set = chainIdSet(ids)
+    local function satisfied(id)
+        if type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id) then return true end
+        if type(inLog) == "table" and inLog[id] and (type(ns.IsIncluded) ~= "function" or ns.IsIncluded(id)) then
+            return true
+        end
+        if ns.PickedIncludes(id) then return true end
+        return false
+    end
+    return ns.MissingOutside(ns.QuestPrereq(questId), set, satisfied)
+end
+
+local function clearChainState(db, ids)
+    for _, id in ipairs(ids) do
+        db.tracked[id] = false
+        db.decided[id] = true
+        if type(db.chain) == "table" then db.chain[id] = nil end
+        if type(db.chainThrough) == "table" then db.chainThrough[id] = nil end
+        if type(db.chainOff) == "table" then db.chainOff[id] = nil end
+        if type(db.acceptOnly) == "table" then db.acceptOnly[id] = nil end
+        if type(db.handoff) == "table" then db.handoff[id] = nil end
+    end
+end
+
+function ns.SetPicked(rootId, enabled)
+    if type(rootId) ~= "number" then return end
+    local db = ns.CharDB()
+    if type(db.picked) ~= "table" then db.picked = {} end
+    local chain, ids = chainIdsOf(rootId)
+    if not enabled then
+        db.picked[rootId] = nil
+        clearChainState(db, ids)
+        return
+    end
+    db.picked[rootId] = true
+    db.tracked[rootId] = true
+    db.decided[rootId] = true
+    db.chain[rootId] = true
+    if type(db.chainThrough) ~= "table" then db.chainThrough = {} end
+    db.chainThrough[rootId] = nil
+    if type(db.chainOff) == "table" then db.chainOff[rootId] = nil end
+    if chain and type(ns.MarkChainFollowups) == "function" then
+        ns.MarkChainFollowups(rootId, chain, ids[#ids])
+    end
+    if type(ns.RetargetAcceptOnly) == "function" then ns.RetargetAcceptOnly(rootId) end
+end
+
+-- The chain is not picked yet, so the clicked quest becomes the cutoff instead of toggling off.
+function ns.IncludeThrough(rootId, memberId)
+    if type(rootId) ~= "number" then return false end
+    local db = ns.CharDB()
+    if type(db.picked) ~= "table" then db.picked = {} end
+    local chain, ids = chainIdsOf(rootId)
+    local through = rootId
+    if type(memberId) == "number" then
+        for _, id in ipairs(ids) do
+            if id == memberId then through = memberId break end
+        end
+    end
+    db.picked[rootId] = true
+    db.tracked[rootId] = true
+    db.decided[rootId] = true
+    if type(db.chainThrough) ~= "table" then db.chainThrough = {} end
+    db.chainOff[rootId] = nil
+    if not chain then
+        db.chain[rootId] = false
+        db.chainThrough[rootId] = rootId
+        return true
+    end
+    db.chainThrough[rootId] = through
+    db.chain[rootId] = through ~= rootId
+    if type(ns.MarkChainFollowups) == "function" then
+        ns.MarkChainFollowups(rootId, chain, through)
+    end
+    if type(ns.RetargetAcceptOnly) == "function" then ns.RetargetAcceptOnly(rootId) end
+    return true
+end
+
+function ns.CatalogToggleAll(rootId)
+    local chain, ids = chainIdsOf(rootId)
+    if not chain or #ids < 2 then return false end
+    if not ns.IsPicked(rootId) then
+        ns.SetPicked(rootId, true)
+        return true
+    end
+    local openId = ns.FirstOpenQuest(ids, function(id)
+        return type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)
+    end)
+    if not openId or openId == ids[#ids] then return false end
+    local db = ns.CharDB()
+    if type(db.chainThrough) ~= "table" then db.chainThrough = {} end
+    local cutoff = type(ns.ChainCutoff) == "function" and ns.ChainCutoff(rootId, chain) or ids[#ids]
+    local through = ids[#ids]
+    if cutoff == through then through = openId end
+    db.chainThrough[rootId] = through
+    db.chain[rootId] = through ~= rootId
+    db.chainOff[rootId] = nil
+    db.decided[rootId] = true
+    if type(ns.MarkChainFollowups) == "function" then
+        ns.MarkChainFollowups(rootId, chain, through)
+    end
+    if type(ns.RetargetAcceptOnly) == "function" then ns.RetargetAcceptOnly(rootId) end
+    return true
+end
+
+function ns.CatalogSetAcceptOnly(rootId, enabled)
+    if type(rootId) ~= "number" then return end
+    if enabled and not ns.IsPicked(rootId) then ns.SetPicked(rootId, true) end
+    if type(ns.SetAcceptOnly) == "function" then ns.SetAcceptOnly(rootId, enabled and true or false) end
+end
+
+function ns.ReleasePicked(questId)
+    if type(questId) ~= "number" then return end
+    local db = ns.CharDB()
+    if type(db.picked) ~= "table" then return end
+    local drop = {}
+    for anchor in pairs(db.picked) do
+        local _, ids = chainIdsOf(anchor)
+        for _, id in ipairs(ids) do
+            if id == questId then drop[#drop + 1] = anchor break end
+        end
+    end
+    for _, anchor in ipairs(drop) do
+        local _, ids = chainIdsOf(anchor)
+        db.picked[anchor] = nil
+        if type(db.handoff) == "table" then
+            for _, id in ipairs(ids) do db.handoff[id] = nil end
+        end
+    end
+end
+
+-- A picked chain still emits itself. The handoff gap must not emit it a second time.
+function ns.CatalogOwns(questId, inLog)
+    if type(questId) ~= "number" or not ns.PickedCovers(questId) then return false end
+    local picked = ns.CharDB().picked
+    if type(picked) ~= "table" then return false end
+    for anchor in pairs(picked) do
+        local _, ids = chainIdsOf(anchor)
+        local contains = false
+        local logged = false
+        for _, id in ipairs(ids) do
+            if id == questId then contains = true end
+            if type(inLog) == "table" and inLog[id] and not (type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)) then
+                logged = true
+            end
+        end
+        if contains then
+            if logged then return false end
+            local handoff = ns.CharDB().handoff
+            if type(handoff) == "table" then
+                for _, id in ipairs(ids) do
+                    if handoff[id] ~= nil then return false end
+                end
+            end
+            return true
+        end
+    end
+    return false
+end
+
+local function idListField(questId, field)
+    local ids = {}
+    if type(ns.QuestList) ~= "function" then return ids end
+    for _, raw in ipairs(ns.QuestList(questId, field) or {}) do
+        local id = absId(raw)
+        if id then ids[#ids + 1] = id end
+    end
+    return ids
+end
+
+local function readRecord(questId)
+    if type(questId) ~= "number" or questId <= 0 then return nil end
+    if type(ns.QuestExists) == "function" and not ns.QuestExists(questId) then return nil end
+    if type(ns.PlayerCanTake) == "function" and not ns.PlayerCanTake(questId) then return nil end
+    if repeatableQuest(questId) then return nil end
+    local faction = giverFaction(questId)
+    if not ns.FactionAllows(faction) then return nil end
+    local name = type(ns.QuestName) == "function" and ns.QuestName(questId) or nil
+    if type(name) ~= "string" or name == "" then name = "Quest " .. questId end
+    local level = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "questLevel") or nil
+    if type(level) ~= "number" or level <= 0 then level = 0 end
+    local zone = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "zoneOrSort") or nil
+    return {
+        id = questId,
+        name = name,
+        level = level,
+        zone = type(zone) == "number" and zone or 0,
+        skill = ns.QuestSkillLine(questId),
+        breadcrumb = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "breadcrumbForQuestId") or nil,
+        exclusive = idListField(questId, "exclusiveTo"),
+    }
+end
+
+local records, byId = {}, {}
+local chainCache, chainEpoch = {}, 0
+local linkedEpoch = -1
+local linksDirty = false
+local scanning = false
+
+function ns.RelinkCatalog()
+    chainEpoch = chainEpoch + 1
+    chainCache = {}
+    linksDirty = true
+end
+
+local function cachedChain(questId)
+    local slot = chainCache[questId]
+    if slot and slot.epoch == chainEpoch then return slot.chain end
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(questId) or nil
+    chainCache[questId] = { epoch = chainEpoch, chain = chain }
+    return chain
+end
+
+local function linkRecord(record)
+    local chain = cachedChain(record.id)
+    local root = record.id
+    if type(chain) == "table" and type(chain.ids) == "table" and type(chain.ids[1]) == "number" then
+        root = chain.ids[1]
+    end
+    record.rootId = root
+    local rootRecord = byId[root]
+    if rootRecord then
+        if type(chain) == "table" and type(chain.ids) == "table" then
+            rootRecord.chainIds = chain.ids
+        elseif root == record.id then
+            rootRecord.chainIds = { record.id }
+        end
+    end
+end
+
+local function ensureLinks()
+    if linkedEpoch == chainEpoch then return end
+    for _, record in ipairs(records) do linkRecord(record) end
+    linkedEpoch = chainEpoch
+    linksDirty = false
+end
+
+local function copyIds(source)
+    local list = {}
+    if type(source) ~= "table" then return list end
+    if type(source[1]) == "number" or #source > 0 then
+        for index = 1, #source do
+            local id = source[index]
+            if type(id) == "number" and id > 0 then list[#list + 1] = id end
+        end
+        if #list > 0 then return list end
+    end
+    for id in pairs(source) do
+        if type(id) == "number" and id > 0 then list[#list + 1] = id end
+    end
+    return list
+end
+
+function ns.StartCatalog()
+    if ns.catalogReady or scanning then return end
+    if ns.dbOpen == nil and type(ns.OpenDatabase) == "function" then ns.OpenDatabase() end
+    if type(ns.DBReady) ~= "function" or not ns.DBReady() then
+        ns.catalogFailed = ns.dbOpen == false
+        if not ns.catalogFailed and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            C_Timer.After(1, ns.StartCatalog)
+        end
+        return
+    end
+    if type(QuestDB) ~= "table" or type(QuestDB.GetAllIds) ~= "function" then
+        ns.catalogFailed = true
+        return
+    end
+    local ok, source = pcall(QuestDB.GetAllIds)
+    if not ok or type(source) ~= "table" then
+        ns.catalogFailed = true
+        return
+    end
+    local ids = copyIds(source)
+    records, byId = {}, {}
+    ns.catalogRecords = records
+    ns.catalogById = byId
+    ns.catalogReady = false
+    ns.catalogFailed = false
+    scanning = true
+    local cursor, phase = 1, "read"
+    local driver = CreateFrame("Frame")
+    driver:SetScript("OnUpdate", function(self)
+        local budget = SCAN_BUDGET
+        while budget > 0 do
+            if phase == "read" then
+                if cursor > #ids then
+                    phase, cursor = "link", 1
+                else
+                    local record = readRecord(ids[cursor])
+                    if record then
+                        records[#records + 1] = record
+                        byId[record.id] = record
+                    end
+                    cursor = cursor + 1
+                    budget = budget - 1
+                end
+            else
+                if cursor > #records then
+                    self:SetScript("OnUpdate", nil)
+                    scanning = false
+                    ns.catalogReady = true
+                    ns.catalogProgress = 1
+                    if linksDirty then
+                        linkedEpoch = chainEpoch - 1
+                        linksDirty = false
+                    else
+                        linkedEpoch = chainEpoch
+                    end
+                    if type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
+                    return
+                end
+                linkRecord(records[cursor])
+                cursor = cursor + 1
+                budget = budget - 1
+            end
+        end
+        local total = #ids + #records
+        local done = phase == "read" and (cursor - 1) or (#ids + cursor - 1)
+        ns.catalogProgress = total > 0 and (done / total) or 0
+        if type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
+    end)
+end
+
+local function doneQuest(questId)
+    return type(ns.IsQuestDone) == "function" and ns.IsQuestDone(questId) or false
+end
+
+local function skillAllows(skill, known)
+    if type(skill) ~= "number" or skill <= 0 then return true end
+    if type(known) ~= "table" then return false end
+    return known[skill] == true
+end
+
+local function lockedOut(record, live)
+    if type(record) ~= "table" then return false end
+    if type(record.breadcrumb) == "number" and (doneQuest(record.breadcrumb) or (live and live[record.breadcrumb])) then
+        return true
+    end
+    for _, id in ipairs(record.exclusive or {}) do
+        if doneQuest(id) or (live and live[id]) then return true end
+    end
+    return false
+end
+
+local function memberRecord(questId)
+    local record = byId[questId]
+    if record then return record end
+    return {
+        id = questId,
+        name = type(ns.QuestName) == "function" and ns.QuestName(questId) or ("Quest " .. questId),
+        level = 0,
+        zone = 0,
+        skill = ns.QuestSkillLine(questId),
+        exclusive = {},
+    }
+end
+
+local function zoneOf(record)
+    local zone = record and record.zone or 0
+    local dungeon = false
+    if type(zone) == "number" and zone > 0 and type(ns.IsDungeonArea) == "function" and ns.IsDungeonArea(zone) then
+        dungeon = true
+    end
+    if not dungeon and type(ns.IsDungeonQuest) == "function" and record and ns.IsDungeonQuest(record.id) then
+        dungeon = true
+    end
+    return zone, dungeon
+end
+
+function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
+    if type(record) ~= "table" then return nil end
+    local ids = record.chainIds or { record.id }
+    local rootZone, rootDungeon = zoneOf(record)
+    local openId, names, blockedAt = nil, {}, nil
+    local remaining, stopped, lockedStart = false, false, false
+    for _, id in ipairs(ids) do
+        local member = memberRecord(id)
+        names[#names + 1] = member.name or ("Quest " .. id)
+        if not stopped and not doneQuest(id) then
+            if lockedOut(member, live) or not skillAllows(member.skill, known) then
+                if not openId then lockedStart = true end
+                blockedAt = blockedAt or id
+                stopped = true
+            else
+                openId = openId or id
+                remaining = true
+                if #ns.OutsideMissing(id, ids, live) > 0 then
+                    blockedAt = id
+                    stopped = true
+                end
+            end
+        end
+    end
+    -- An exclusive or the wrong profession removes the chain. A finished chain hides only while that option is on.
+    if lockedStart and not openId then return nil end
+    if not remaining and hideDone then return nil end
+    if not openId then openId = ids[#ids] end
+    local open = memberRecord(openId)
+    if not skillAllows(open.skill, known) then return nil end
+    local place = ns.CatalogPlacement(rootZone, rootDungeon)
+    local zoneLabel = place.name
+    if type(playerArea) == "number" then
+        local groupOf = ns.ZoneGroup
+        if not ns.ZoneMatches(rootZone, playerArea, rootDungeon, groupOf) then return nil end
+    end
+    if not ns.CatalogMatch(query, names, ids, zoneLabel) then return nil end
+    local openIndex = 1
+    for index, id in ipairs(ids) do
+        if id == openId then openIndex = index break end
+    end
+    local logged = false
+    for _, id in ipairs(ids) do
+        if type(live) == "table" and live[id] and not doneQuest(id) then logged = true break end
+    end
+    local handoff = ns.CharDB().handoff
+    if type(handoff) == "table" then
+        for _, id in ipairs(ids) do
+            if handoff[id] ~= nil then logged = true break end
+        end
+    end
+    local chain = cachedChain(record.id)
+    return {
+        rootId = record.id,
+        openId = openId,
+        openIndex = openIndex,
+        name = open.name or ("Quest " .. openId),
+        level = open.level or 0,
+        ids = ids,
+        zoneId = rootZone,
+        groupName = place.name,
+        rank = place.rank,
+        dungeon = rootDungeon and true or false,
+        blockedAt = blockedAt,
+        logged = logged,
+        finished = not remaining,
+        branched = type(chain) == "table" and chain.branched or false,
+        total = #ids,
+        searchOpen = type(query) == "string" and query:match("%S") ~= nil,
+    }
+end
+
+function ns.CatalogRows()
+    if not ns.catalogReady then return nil end
+    ensureLinks()
+    local db = ns.CharDB()
+    local hide = db.hideCompleted ~= false
+    local query = ns.catalogQuery or ""
+    local playerArea = nil
+    if ns.catalogThisZone then
+        if type(ns.PlayerLocation) == "function" then
+            local location = ns.PlayerLocation()
+            if type(location) == "table" then playerArea = location.areaId end
+        end
+        -- No map position means this zone matches nothing, rather than every quest.
+        if type(playerArea) ~= "number" then return {} end
+    end
+    local known = ns.KnownProfessions()
+    local live = type(ns.liveQuestIds) == "table" and ns.liveQuestIds or {}
+    local rows = {}
+    for _, record in ipairs(records) do
+        if record.rootId == record.id or record.rootId == nil then
+            local row = ns.CatalogChainRow(record, live, known, query, playerArea, hide)
+            if row then rows[#rows + 1] = row end
+        end
+    end
+    return ns.CatalogGroups(rows)
+end
+
+function ns.PickedRoots()
+    local picked = ns.CharDB().picked
+    local roots = {}
+    if type(picked) ~= "table" then return roots end
+    for anchor in pairs(picked) do
+        if type(anchor) == "number" and picked[anchor] then roots[#roots + 1] = anchor end
+    end
+    table.sort(roots)
+    return roots
+end

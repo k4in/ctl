@@ -109,6 +109,12 @@ function ns.IsDungeonQuest(questId)
     return zone ~= nil and dungeonAreas[zone] == true
 end
 
+function ns.IsDungeonArea(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return false end
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    return type(dungeonAreas) == "table" and dungeonAreas[areaId] == true
+end
+
 -- 0 means the quest does not ask for a group.
 function ns.SuggestedGroup(questId)
     if type(questId) ~= "number" or questId <= 0 then return 0 end
@@ -281,6 +287,21 @@ function ns.PlayerLocation()
     end
     if areaId then location.continent = ns.ContinentOfArea(areaId) end
     return location
+end
+
+-- The parent zone of a subzone, walked at most six steps. Nil when this area is already the zone.
+function ns.ZoneGroup(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    if type(subToParent) ~= "table" then return nil end
+    local cursor, top = areaId, nil
+    for _ = 1, 6 do
+        local parent = subToParent[cursor]
+        if type(parent) ~= "number" or parent <= 0 or parent == cursor then break end
+        top = parent
+        cursor = parent
+    end
+    return top
 end
 
 function ns.PlayerCanTake(questId)
@@ -885,10 +906,10 @@ local function objectiveText(entry, index, fallback)
 end
 
 -- Accept-only keeps the giver step and drops the objectives and the turn-in.
--- A quest already in the log has no accept step, so it leaves the route.
-function ns.KeepAcceptStep(stops, acceptOnly, followup)
+-- keepAccept is false for a quest already in the log: that quest has no accept step, so it leaves the route.
+function ns.KeepAcceptStep(stops, acceptOnly, keepAccept)
     if not acceptOnly then return stops end
-    if not followup or type(stops) ~= "table" then return {} end
+    if not keepAccept or type(stops) ~= "table" then return {} end
     for _, stop in ipairs(stops) do
         if type(stop) == "table" and stop.kind == "accept" then
             stop.acceptOnly = true
@@ -1128,12 +1149,13 @@ function ns.CollectStops(questId, spec)
         y = point and point.y,
         followup = spec.followup,
         afterTurnin = spec.afterTurnin,
-        afterAccept = spec.followup and questId or nil,
+        afterAccept = (spec.followup or spec.planned) and questId or nil,
         icon = questStepIcon(questId, true),
     })
 
-    -- Accepting the follow-up is its own step, at that quest's giver.
-    if spec.followup then
+    -- Accepting a follow-up, or a quest picked before it is in the log, is its own step at that giver.
+    -- planned does not set followup, so the quest list does not treat it as a log handoff.
+    if spec.followup or spec.planned then
         local giver = select(1, ns.QuestContacts(questId, player))
         if type(giver) ~= "table" or type(giver.x) ~= "number" or type(giver.y) ~= "number" then
             local started = ns.QuestCall(questId, "startedBy") or {}
@@ -1160,8 +1182,10 @@ function ns.CollectStops(questId, spec)
             x = giver and giver.x,
             y = giver and giver.y,
             sourceName = giver and giver.name,
-            followup = true,
+            followup = spec.followup and true or nil,
+            planned = spec.planned and true or nil,
             afterTurnin = spec.afterTurnin,
+            afterAccept = spec.afterAccept,
             acceptId = questId,
             acceptName = questName,
             icon = questStepIcon(questId, false),
@@ -1172,7 +1196,7 @@ function ns.CollectStops(questId, spec)
         end
     end
 
-    return ns.KeepAcceptStep(stops, spec.acceptOnly, spec.followup)
+    return ns.KeepAcceptStep(stops, spec.acceptOnly, spec.followup or spec.planned)
 end
 
 local function cleanText(text)

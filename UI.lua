@@ -28,6 +28,10 @@ local CHAIN_CURRENT = hexColor(0.75, 0.48, 0.95)
 local CHAIN_DONE = hexColor(0.30, 0.55, 0.32)
 local CHAIN_NEXT = hexColor(0.70, 0.70, 0.70)
 local CHAIN_ACCEPT = hexColor(1, 0.10, 0.10)
+ns.ChainCurrentColor = CHAIN_CURRENT
+ns.ChainDoneColor = CHAIN_DONE
+ns.ChainNextColor = CHAIN_NEXT
+ns.ChainAcceptColor = CHAIN_ACCEPT
 
 local function levelPrefix(level, questId)
     if type(level) ~= "number" or level <= 0 or type(ns.LevelTone) ~= "function" then return "" end
@@ -44,6 +48,8 @@ local function levelPrefix(level, questId)
     end
     return color .. "[" .. level .. badge .. "]|r "
 end
+
+ns.QuestLevelPrefix = levelPrefix
 
 local function addQuestKind(questId)
     if ns.IsDungeonQuest and ns.IsDungeonQuest(questId) then
@@ -178,6 +184,8 @@ local function styleCheck(box)
     box:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight")
     box:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
 end
+
+ns.StyleCheck = styleCheck
 
 local fit
 
@@ -1391,12 +1399,16 @@ questStatus:SetJustifyH("LEFT")
 local function showPlanPage(name)
     planPage = name
     local log = name == "Log"
+    local catalog = name == "Quests"
     addAll:SetShown(log)
     removeAll:SetShown(log)
     questHint:SetShown(log)
     questScroll:SetShown(log)
     questStatus:SetShown(log)
-    wipLabel:SetShown(not log)
+    wipLabel:SetShown(not log and not catalog)
+    if ns.SetCatalogShown then ns.SetCatalogShown(catalog) end
+    if catalog and ns.StartCatalog then ns.StartCatalog() end
+    if catalog and ns.RenderCatalog then ns.RenderCatalog() end
     for _, button in ipairs(planTabButtons) do
         local font = button.GetFontString and button:GetFontString() or nil
         if font then
@@ -1933,7 +1945,7 @@ end
 questsButton:SetScript("OnClick", function()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end)
-bindTip(questsButton, "Plan", "Opens the plan. Log is the quest log. Quests, Utility, and Manual come later.")
+bindTip(questsButton, "Plan", "Opens the plan. Log is the quest log. Quests adds quests that are not in your log yet. Utility and Manual come later.")
 
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
@@ -1941,7 +1953,10 @@ end
 
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end
-    if quests:IsShown() then ns.RenderQuests(plan, err) end
+    if quests:IsShown() then
+        ns.RenderQuests(plan, err)
+        if planPage == "Quests" and ns.RenderCatalog then ns.RenderCatalog() end
+    end
 end
 
 function ns.ToggleOptions()
