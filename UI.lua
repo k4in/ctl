@@ -1813,36 +1813,30 @@ local function fillQuests(plan)
             end
 
             local hasLater = chain and type(chain.index) == "number" and type(chain.total) == "number" and chain.index < chain.total
-            local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
+            local armed = chain and ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
             row.name:ClearAllPoints()
             row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
             row.hit:ClearAllPoints()
             row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
             row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
             row.acceptOnly:ClearAllPoints()
-            if hasLater then
-                row.toggleAll:Show()
-                row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
-            else
-                row.toggleAll:Hide()
-                if chain then
-                    row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
-                else
-                    row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-                end
-            end
-            if hasLater or armed then
+            if chain then
+                -- The last quest in the chain has no Toggle all. The check still belongs there.
                 row.acceptOnly:Show()
                 row.acceptOnlyLock = true
                 row.acceptOnly:SetChecked(armed and true or false)
                 row.acceptOnlyLock = false
+                if hasLater then
+                    row.toggleAll:Show()
+                    row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
+                else
+                    row.toggleAll:Hide()
+                    row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+                end
                 row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
                 row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
-            elseif chain then
-                row.acceptOnly:Hide()
-                row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
-                row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
             else
+                row.toggleAll:Hide()
                 row.acceptOnly:Hide()
                 row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
                 row.hit:SetPoint("RIGHT", row, "RIGHT", 0, 0)
