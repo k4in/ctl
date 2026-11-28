@@ -1548,7 +1548,7 @@ function ns.ApplyTour(plan, ordered, epoch)
     if ns.Render then ns.Render(plan, ns.lastErr) end
     local db = ns.CharDB and ns.CharDB() or nil
     if db and db.navigating == true and ns.PushRoute then
-        ns.PushRoute(plan, start, { plan = true })
+        ns.PushRoute(plan, ns.windowStart, { plan = true })
     end
 end
 

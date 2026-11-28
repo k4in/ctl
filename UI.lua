@@ -1657,13 +1657,19 @@ local function questRow(parent)
     row.toggleAll:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Toggle all", 1, 0.82, 0)
-        local allOn = ns.AllFollowupsIncluded and ns.AllFollowupsIncluded(row.questId)
-        if allOn then
-            GameTooltip:AddLine("Turns off every later quest in this chain.", 1, 1, 1, true)
+        local chain = ns.ChainInfo and row.questId and ns.ChainInfo(row.questId)
+        local hasLater = chain and type(chain.index) == "number" and type(chain.total) == "number" and chain.index < chain.total
+        if not hasLater then
+            GameTooltip:AddLine("This quest has no later quests.", 1, 1, 1, true)
         else
-            GameTooltip:AddLine("Turns on every later quest in this chain.", 1, 1, 1, true)
+            local allOn = ns.AllFollowupsIncluded and ns.AllFollowupsIncluded(row.questId)
+            if allOn then
+                GameTooltip:AddLine("Turns off every later quest in this chain.", 1, 1, 1, true)
+            else
+                GameTooltip:AddLine("Turns on every later quest in this chain.", 1, 1, 1, true)
+            end
+            GameTooltip:AddLine("The quest in your log stays as it is.", 0.8, 0.8, 0.8, true)
         end
-        GameTooltip:AddLine("The quest in your log stays as it is.", 0.8, 0.8, 0.8, true)
         GameTooltip:Show()
     end)
     row.toggleAll:SetScript("OnLeave", hideQuestTip)
@@ -1681,7 +1687,7 @@ local function questRow(parent)
     row.acceptOnly:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Accept only", 1, 0.82, 0)
-        GameTooltip:AddLine("The last quest included in this chain is accepted, and its objectives are left out.", 1, 1, 1, true)
+        GameTooltip:AddLine("The last quest included is accepted, and its objectives are left out.", 1, 1, 1, true)
         GameTooltip:AddLine("Quests before that one are still completed. Including a later quest moves this there.", 0.8, 0.8, 0.8, true)
         GameTooltip:AddLine("If that quest is already in your log, the guide leaves it out until you clear this.", 0.8, 0.8, 0.8, true)
         GameTooltip:Show()
@@ -1812,35 +1818,27 @@ local function fillQuests(plan)
                 openChains[quest.id] = nil
             end
 
-            local hasLater = chain and type(chain.index) == "number" and type(chain.total) == "number" and chain.index < chain.total
-            local armed = chain and ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
+            local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
             row.name:ClearAllPoints()
             row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
             row.hit:ClearAllPoints()
             row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
             row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+            row.toggleAll:ClearAllPoints()
             row.acceptOnly:ClearAllPoints()
+            row.toggleAll:Show()
+            row.acceptOnly:Show()
+            row.acceptOnlyLock = true
+            row.acceptOnly:SetChecked(armed and true or false)
+            row.acceptOnlyLock = false
             if chain then
-                -- The last quest in the chain has no Toggle all. The check still belongs there.
-                row.acceptOnly:Show()
-                row.acceptOnlyLock = true
-                row.acceptOnly:SetChecked(armed and true or false)
-                row.acceptOnlyLock = false
-                if hasLater then
-                    row.toggleAll:Show()
-                    row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
-                else
-                    row.toggleAll:Hide()
-                    row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
-                end
-                row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
-                row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
+                row.toggleAll:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
             else
-                row.toggleAll:Hide()
-                row.acceptOnly:Hide()
-                row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-                row.hit:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+                row.toggleAll:SetPoint("RIGHT", row, "RIGHT", -6, 0)
             end
+            row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
+            row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
+            row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
             local ready = (quest.complete and not quest.pending) and "  |cff40ff40- done -|r" or ""
             local titleColor = quest.pending and CHAIN_ACCEPT or "|cffffffff"
             row.name:SetTextColor(1, 1, 1)
