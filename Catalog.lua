@@ -121,10 +121,30 @@ local function prettyKey(key)
     return (words:gsub("(%a)([%w']*)", function(head, tail) return head:upper() .. tail end))
 end
 
+-- Ids for the labels below. The loaded enum replaces both the name and the bucket.
+local FALLBACK_LABELS = {
+    SPECIALTEMP = -1000, REPUTATION = -367, LEGENDARY = -344, SPECIAL = -284,
+    TREASURE_MAP = -221, EPIC = -1, SEASONAL = -22,
+    WINTER_VEIL = -404, HARVEST_FESTIVAL = -402, CHILDRENS_WEEK = -378,
+    LOVE_IS_IN_THE_AIR = -376, PILGRIMS_BOUNTY = -375, NOBLEGARDEN = -374,
+    BREWFEST = -370, MIDSUMMER = -369, LUNAR_FESTIVAL = -366,
+    DARKMOON_FAIRE = -364, DAY_OF_THE_DEAD = -41, HALLOWS_END = -21,
+    MONK = -395, DEATHKNIGHT = -372, DRUID = -263, PRIEST = -262,
+    HUNTER = -261, ROGUE = -162, MAGE = -161, PALADIN = -141,
+    SHAMAN = -82, WARRIOR = -81, WARLOCK = -61,
+    RIDING = -398, ARCHAEOLOGY = -377, JEWELCRAFTING = -373, INSCRIPTION = -371,
+    FIRST_AID = -324, COOKING = -304, TAILORING = -264, ENGINEERING = -201,
+    LEATHERWORKING = -182, ALCHEMY = -181, BLACKSMITHING = -121,
+    FISHING = -101, HERBALISM = -24,
+}
+
 local function readSortEnum()
     sortNames, sortBuckets = {}, {}
     for id in pairs(FALLBACK_SPECIAL) do sortBuckets[id] = "Special" end
     for id in pairs(FALLBACK_CLASS) do sortBuckets[id] = "Classes" end
+    for key, id in pairs(FALLBACK_LABELS) do
+        if type(id) == "number" then sortNames[id] = prettyKey(key) end
+    end
     local keys = type(LibQuestieDB) == "table" and LibQuestieDB.Enum and LibQuestieDB.Enum.sortKeys
     if type(keys) ~= "table" then return end
     for key, value in pairs(keys) do
@@ -151,50 +171,98 @@ function ns.SortBucket(sortId)
     return sortBuckets[sortId]
 end
 
--- Zones first, by the lowest quest level. A subzone joins its parent zone.
--- Dungeons and the remaining categories follow, by name.
+local function areaLabel(areaId)
+    local name = type(ns.ZoneName) == "function" and ns.ZoneName(areaId) or nil
+    if type(name) ~= "string" or name == "" or name == "No zone" then return "Area " .. areaId end
+    return name
+end
+
+local function noteLevel(bucket, level)
+    level = level or 0
+    if level > 0 and (bucket.minLevel == 0 or level < bucket.minLevel) then
+        bucket.minLevel = level
+    end
+end
+
+local function byQuest(a, b)
+    local left, right = a.level or 0, b.level or 0
+    if left ~= right then return left < right end
+    local leftName, rightName = a.name or "", b.name or ""
+    if leftName == rightName then return (a.rootId or 0) < (b.rootId or 0) end
+    return leftName < rightName
+end
+
+local function byGroupLevel(a, b)
+    local left, right = a.minLevel or 0, b.minLevel or 0
+    if left == 0 then left = 100000 end
+    if right == 0 then right = 100000 end
+    if left ~= right then return left < right end
+    if a.name == b.name then return false end
+    return a.name < b.name
+end
+
+-- Zones first, by the lowest quest level. A subzone is a group inside its parent.
+-- Events sit under Special, classes and professions under Classes, everything else under Other.
 function ns.CatalogPlacement(zoneOrSort, dungeon)
-    if type(zoneOrSort) ~= "number" or zoneOrSort == 0 or zoneOrSort < 0 then
-        local name = "No zone"
-        if type(zoneOrSort) == "number" and zoneOrSort < 0 then
-            name = ns.SortBucket(zoneOrSort) or ns.SortCategoryName(zoneOrSort) or ("Category " .. zoneOrSort)
+    if type(zoneOrSort) ~= "number" or zoneOrSort == 0 then
+        return { rank = 4, name = "Other", group = "No zone", zoneId = 0 }
+    end
+    if zoneOrSort < 0 then
+        local bucket = ns.SortBucket(zoneOrSort)
+        local label = ns.SortCategoryName(zoneOrSort) or ("Category " .. zoneOrSort)
+        if bucket == "Special" or bucket == "Classes" then
+            local rank = bucket == "Special" and 2 or 3
+            local group = label ~= bucket and label or nil
+            return { rank = rank, name = bucket, group = group, zoneId = zoneOrSort }
         end
-        return { rank = 2, name = name, zoneId = type(zoneOrSort) == "number" and zoneOrSort or 0 }
+        return { rank = 4, name = "Other", group = label, zoneId = zoneOrSort }
     end
     if dungeon then
-        return { rank = 2, name = "Dungeons", zoneId = zoneOrSort }
+        return { rank = 4, name = "Other", group = "Dungeons", zoneId = zoneOrSort }
     end
     local groupId = zoneOrSort
     if type(ns.ZoneGroup) == "function" then
         local parent = ns.ZoneGroup(zoneOrSort)
         if type(parent) == "number" and parent > 0 then groupId = parent end
     end
-    local name = type(ns.ZoneName) == "function" and ns.ZoneName(groupId) or ("Area " .. groupId)
-    if type(name) ~= "string" or name == "" then name = "Area " .. groupId end
-    return { rank = 1, name = name, zoneId = groupId }
+    local name = areaLabel(groupId)
+    local own = areaLabel(zoneOrSort)
+    local group = own ~= name and own or nil
+    return { rank = 1, name = name, group = group, zoneId = groupId }
 end
 
 function ns.CatalogGroups(rows)
     local buckets, order = {}, {}
     for _, row in ipairs(rows or {}) do
-        local key = row.groupName or "No zone"
+        local key = row.groupName or "Other"
         local bucket = buckets[key]
         if not bucket then
             bucket = {
                 name = key,
-                rank = row.rank or 2,
+                rank = row.rank or 4,
                 minLevel = 0,
                 rows = {},
+                groups = {},
+                groupOrder = {},
             }
             buckets[key] = bucket
             order[#order + 1] = bucket
         end
-        local level = row.level or 0
-        if level > 0 and (bucket.minLevel == 0 or level < bucket.minLevel) then
-            bucket.minLevel = level
+        if (row.rank or 4) < bucket.rank then bucket.rank = row.rank end
+        noteLevel(bucket, row.level)
+        local subName = row.subgroup
+        if type(subName) ~= "string" or subName == "" or subName == key then
+            bucket.rows[#bucket.rows + 1] = row
+        else
+            local sub = bucket.groups[subName]
+            if not sub then
+                sub = { name = subName, minLevel = 0, rows = {} }
+                bucket.groups[subName] = sub
+                bucket.groupOrder[#bucket.groupOrder + 1] = sub
+            end
+            noteLevel(sub, row.level)
+            sub.rows[#sub.rows + 1] = row
         end
-        if (row.rank or 2) < bucket.rank then bucket.rank = row.rank end
-        bucket.rows[#bucket.rows + 1] = row
     end
     table.sort(order, function(a, b)
         if a.rank ~= b.rank then return a.rank < b.rank end
@@ -203,13 +271,11 @@ function ns.CatalogGroups(rows)
         return a.name < b.name
     end)
     for _, bucket in ipairs(order) do
-        table.sort(bucket.rows, function(a, b)
-            local left, right = a.level or 0, b.level or 0
-            if left ~= right then return left < right end
-            local leftName, rightName = a.name or "", b.name or ""
-            if leftName == rightName then return (a.rootId or 0) < (b.rootId or 0) end
-            return leftName < rightName
-        end)
+        table.sort(bucket.rows, byQuest)
+        table.sort(bucket.groupOrder, byGroupLevel)
+        for _, sub in ipairs(bucket.groupOrder) do
+            table.sort(sub.rows, byQuest)
+        end
     end
     return order
 end
@@ -749,11 +815,8 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
         if not ns.ZoneMatches(rootZone, playerArea, rootDungeon, groupOf) then return nil end
     end
     local matched = ns.CatalogMatch(query, names, ids, zoneLabel)
-    if not matched and type(rootZone) == "number" and rootZone > 0 and type(ns.ZoneName) == "function" then
-        local own = ns.ZoneName(rootZone)
-        if type(own) == "string" and own ~= "" and own ~= zoneLabel then
-            matched = ns.CatalogMatch(query, nil, nil, own)
-        end
+    if not matched and type(place.group) == "string" and place.group ~= zoneLabel then
+        matched = ns.CatalogMatch(query, nil, nil, place.group)
     end
     if not matched then return nil end
     local openIndex = 1
@@ -780,6 +843,7 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
         ids = ids,
         zoneId = rootZone,
         groupName = place.name,
+        subgroup = place.group,
         rank = place.rank,
         dungeon = rootDungeon and true or false,
         blockedAt = blockedAt,
