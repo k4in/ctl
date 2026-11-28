@@ -83,43 +83,95 @@ function ns.ZoneMatches(questArea, playerArea, dungeon, groupOf)
 end
 
 local sortNames
+local sortBuckets
+
+-- Holiday and event sorts share one header. Class and profession sorts share another.
+local SPECIAL_KEYS = {
+    SPECIALTEMP = true, SPECIAL = true, SEASONAL = true,
+    WINTER_VEIL = true, HARVEST_FESTIVAL = true, CHILDRENS_WEEK = true,
+    LOVE_IS_IN_THE_AIR = true, PILGRIMS_BOUNTY = true, NOBLEGARDEN = true,
+    BREWFEST = true, MIDSUMMER = true, LUNAR_FESTIVAL = true,
+    DARKMOON_FAIRE = true, DAY_OF_THE_DEAD = true, HALLOWS_END = true,
+}
+local CLASS_KEYS = {
+    MONK = true, DEATHKNIGHT = true, DRUID = true, PRIEST = true,
+    HUNTER = true, ROGUE = true, MAGE = true, PALADIN = true,
+    SHAMAN = true, WARRIOR = true, WARLOCK = true,
+    RIDING = true, ARCHAEOLOGY = true, JEWELCRAFTING = true, INSCRIPTION = true,
+    FIRST_AID = true, COOKING = true, TAILORING = true, ENGINEERING = true,
+    LEATHERWORKING = true, ALCHEMY = true, BLACKSMITHING = true,
+    FISHING = true, HERBALISM = true,
+}
+-- Used when the enum is not loaded yet. A loaded enum wins by key name.
+local FALLBACK_SPECIAL = {
+    [-1000] = true, [-404] = true, [-402] = true, [-378] = true, [-376] = true,
+    [-375] = true, [-374] = true, [-370] = true, [-369] = true, [-366] = true,
+    [-364] = true, [-284] = true, [-41] = true, [-22] = true, [-21] = true,
+}
+local FALLBACK_CLASS = {
+    [-398] = true, [-395] = true, [-377] = true, [-373] = true, [-372] = true,
+    [-371] = true, [-324] = true, [-304] = true, [-264] = true, [-263] = true,
+    [-262] = true, [-261] = true, [-201] = true, [-182] = true, [-181] = true,
+    [-162] = true, [-161] = true, [-141] = true, [-121] = true, [-101] = true,
+    [-82] = true, [-81] = true, [-61] = true, [-24] = true,
+}
 
 local function prettyKey(key)
     local words = key:gsub("_", " "):lower()
     return (words:gsub("(%a)([%w']*)", function(head, tail) return head:upper() .. tail end))
 end
 
-function ns.SortCategoryName(sortId)
-    if type(sortId) ~= "number" or sortId >= 0 then return nil end
-    if not sortNames then
-        sortNames = {}
-        local keys = type(LibQuestieDB) == "table" and LibQuestieDB.Enum and LibQuestieDB.Enum.sortKeys
-        if type(keys) == "table" then
-            for key, value in pairs(keys) do
-                if type(key) == "string" and type(value) == "number" then
-                    sortNames[value] = prettyKey(key)
-                end
+local function readSortEnum()
+    sortNames, sortBuckets = {}, {}
+    for id in pairs(FALLBACK_SPECIAL) do sortBuckets[id] = "Special" end
+    for id in pairs(FALLBACK_CLASS) do sortBuckets[id] = "Classes" end
+    local keys = type(LibQuestieDB) == "table" and LibQuestieDB.Enum and LibQuestieDB.Enum.sortKeys
+    if type(keys) ~= "table" then return end
+    for key, value in pairs(keys) do
+        if type(key) == "string" and type(value) == "number" then
+            sortNames[value] = prettyKey(key)
+            if SPECIAL_KEYS[key] then
+                sortBuckets[value] = "Special"
+            elseif CLASS_KEYS[key] then
+                sortBuckets[value] = "Classes"
             end
         end
     end
+end
+
+function ns.SortCategoryName(sortId)
+    if type(sortId) ~= "number" or sortId >= 0 then return nil end
+    if not sortNames then readSortEnum() end
     return sortNames[sortId]
 end
 
--- Normal zones first, by the lowest quest level. Dungeons and categories follow, by name.
+function ns.SortBucket(sortId)
+    if type(sortId) ~= "number" or sortId >= 0 then return nil end
+    if not sortBuckets then readSortEnum() end
+    return sortBuckets[sortId]
+end
+
+-- Zones first, by the lowest quest level. A subzone joins its parent zone.
+-- Dungeons and the remaining categories follow, by name.
 function ns.CatalogPlacement(zoneOrSort, dungeon)
     if type(zoneOrSort) ~= "number" or zoneOrSort == 0 or zoneOrSort < 0 then
         local name = "No zone"
         if type(zoneOrSort) == "number" and zoneOrSort < 0 then
-            name = ns.SortCategoryName(zoneOrSort) or ("Category " .. zoneOrSort)
+            name = ns.SortBucket(zoneOrSort) or ns.SortCategoryName(zoneOrSort) or ("Category " .. zoneOrSort)
         end
         return { rank = 2, name = name, zoneId = type(zoneOrSort) == "number" and zoneOrSort or 0 }
     end
     if dungeon then
         return { rank = 2, name = "Dungeons", zoneId = zoneOrSort }
     end
-    local name = type(ns.ZoneName) == "function" and ns.ZoneName(zoneOrSort) or ("Area " .. zoneOrSort)
-    if type(name) ~= "string" or name == "" then name = "Area " .. zoneOrSort end
-    return { rank = 1, name = name, zoneId = zoneOrSort }
+    local groupId = zoneOrSort
+    if type(ns.ZoneGroup) == "function" then
+        local parent = ns.ZoneGroup(zoneOrSort)
+        if type(parent) == "number" and parent > 0 then groupId = parent end
+    end
+    local name = type(ns.ZoneName) == "function" and ns.ZoneName(groupId) or ("Area " .. groupId)
+    if type(name) ~= "string" or name == "" then name = "Area " .. groupId end
+    return { rank = 1, name = name, zoneId = groupId }
 end
 
 function ns.CatalogGroups(rows)
@@ -696,7 +748,14 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
         local groupOf = ns.ZoneGroup
         if not ns.ZoneMatches(rootZone, playerArea, rootDungeon, groupOf) then return nil end
     end
-    if not ns.CatalogMatch(query, names, ids, zoneLabel) then return nil end
+    local matched = ns.CatalogMatch(query, names, ids, zoneLabel)
+    if not matched and type(rootZone) == "number" and rootZone > 0 and type(ns.ZoneName) == "function" then
+        local own = ns.ZoneName(rootZone)
+        if type(own) == "string" and own ~= "" and own ~= zoneLabel then
+            matched = ns.CatalogMatch(query, nil, nil, own)
+        end
+    end
+    if not matched then return nil end
     local openIndex = 1
     for index, id in ipairs(ids) do
         if id == openId then openIndex = index break end

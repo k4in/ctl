@@ -1359,6 +1359,7 @@ quests.subtitle:SetText("")
 ns.quests = quests
 
 local planPage = "Log"
+local logQuery = ""
 local planTabButtons = {}
 local wipLabel = quests:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
 wipLabel:SetPoint("CENTER", 0, -10)
@@ -1383,14 +1384,34 @@ removeAll:SetScript("OnClick", function()
     if ns.ResetGuide then ns.ResetGuide() end
 end)
 
+local logSearch = CreateFrame("EditBox", nil, quests, "InputBoxTemplate")
+logSearch:SetHeight(20)
+logSearch:SetPoint("TOPLEFT", 28, -98)
+logSearch:SetPoint("TOPRIGHT", quests, "TOPRIGHT", -28, -98)
+logSearch:SetAutoFocus(false)
+logSearch:SetFontObject("GameFontHighlightSmall")
+logSearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+logSearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+local logSearchHint = logSearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+logSearchHint:SetPoint("LEFT", 6, 0)
+logSearchHint:SetText("Search")
+logSearch:SetScript("OnEditFocusGained", function() logSearchHint:Hide() end)
+logSearch:SetScript("OnEditFocusLost", function()
+    logSearchHint:SetShown(logSearch:GetText() == "")
+end)
+logSearch:SetScript("OnTextChanged", function(self)
+    logQuery = self:GetText() or ""
+    if ns.RenderQuests then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
+end)
+
 local questHint = quests:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-questHint:SetPoint("TOPLEFT", 24, -98)
+questHint:SetPoint("TOPLEFT", 24, -124)
 questHint:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
 questHint:SetJustifyH("LEFT")
 questHint:SetWordWrap(true)
 questHint:SetText("Check a quest to put it in the guide. Toggle all turns every later quest in its chain on or off.")
 
-local questScroll = scroller(quests, "ClearTheLogQuestScroll", 16, -142, -34, 36)
+local questScroll = scroller(quests, "ClearTheLogQuestScroll", 16, -168, -34, 36)
 local questStatus = quests:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 questStatus:SetPoint("BOTTOMLEFT", 24, 16)
 questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
@@ -1402,6 +1423,9 @@ local function showPlanPage(name)
     local catalog = name == "Quests"
     addAll:SetShown(log)
     removeAll:SetShown(log)
+    logSearch:SetShown(log)
+    if not log then logSearch:ClearFocus() end
+    logSearchHint:SetShown(log and logSearch:GetText() == "" and not logSearch:HasFocus())
     questHint:SetShown(log)
     questScroll:SetShown(log)
     questStatus:SetShown(log)
@@ -1632,6 +1656,7 @@ local function questRow(parent)
     row.expand:SetPoint("RIGHT", -6, 0)
     row.expand:SetScript("OnClick", function()
         if silent or not row.questId then return end
+        if logQuery:match("%S") then return end
         if chainExpanded(row.questId) then
             openChains[row.questId] = false
         else
@@ -1761,14 +1786,43 @@ local function grouped(quests)
     return groups
 end
 
+local function logQuestMatches(quest)
+    local names = { quest.name }
+    local ids = { quest.id }
+    local chain = quest.chain
+    if type(chain) == "table" and type(chain.ids) == "table" then
+        for _, id in ipairs(chain.ids) do
+            ids[#ids + 1] = id
+            if type(ns.QuestName) == "function" then
+                local name = ns.QuestName(id)
+                if type(name) == "string" and name ~= "" then names[#names + 1] = name end
+            end
+        end
+    end
+    if type(ns.CatalogMatch) ~= "function" then return true end
+    return ns.CatalogMatch(logQuery, names, ids, quest.zone)
+end
+
 local function fillQuests(plan)
     local list = plan and plan.quests or {}
-    local groups = grouped(list)
+    local searching = logQuery:match("%S") ~= nil
+    local shownList = list
+    if searching then
+        shownList = {}
+        for _, quest in ipairs(list) do
+            if logQuestMatches(quest) then shownList[#shownList + 1] = quest end
+        end
+    end
+    local groups = grouped(shownList)
     local y, usedRows, usedHeaders, usedChain = 0, 0, 0, 0
     local child = questScroll.child
 
     if #list == 0 then
         questEmpty:SetText(plan and "No quests in the log." or (ns.lastErr or ""))
+        questEmpty:Show()
+        y = 24
+    elseif #shownList == 0 then
+        questEmpty:SetText("No quests match.")
         questEmpty:Show()
         y = 24
     else
@@ -1811,7 +1865,7 @@ local function fillQuests(plan)
             row.shade:SetShown(usedRows % 2 == 0)
 
             local chain = quest.chain
-            local opened = chain and chainExpanded(quest.id) or false
+            local opened = chain and (searching or chainExpanded(quest.id)) or false
             row.chainText = chain and string.format("Chain %d/%d", chain.index, chain.total) or nil
             if chain then
                 row.expand:Show()

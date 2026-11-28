@@ -527,7 +527,7 @@ local function paint()
                 row.chainText = hasChain and string.format("Chain %d/%d", quest.openIndex or 1, quest.total or 1) or nil
                 if quest.branched and row.chainText then row.chainText = row.chainText .. " · Branch" end
                 row.shade:SetShown(usedRows % 2 == 0)
-                row:SetAlpha((row.locked or row.finished) and 0.55 or 1)
+                row:SetAlpha((row.locked or row.finished or row.blocked) and 0.55 or 1)
 
                 row.expand:SetShown(hasChain)
                 paintExpand(row.expand, chainOpen)
@@ -614,7 +614,7 @@ local function paint()
                         else
                             member.check:Enable()
                         end
-                        member:SetAlpha(quest.logged and 0.55 or 1)
+                        member:SetAlpha((member.locked or member.blocked) and 0.55 or 1)
                         y = y + ROW_CHAIN
                     end
                 end
