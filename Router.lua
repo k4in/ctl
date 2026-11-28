@@ -18,7 +18,7 @@ function ns.ShouldPushRoute(reasons)
         return ns.lastRouteRouter ~= nil
     end
     if reasons.step or reasons.manual or reasons.router or reasons.abandon
-        or reasons.plan or reasons.skip or reasons.login
+        or reasons.plan or reasons.skip or reasons.aside or reasons.login
         or reasons.rebuild or reasons.advance or reasons.handoff then
         return true
     end
@@ -46,6 +46,7 @@ local function mappedStops(steps, fromIndex)
     local last = math.min(#steps, fromIndex + routeLimit() - 1)
     for index = fromIndex, last do
         local stop = steps[index]
+        if type(stop) ~= "table" or stop.parked or stop.aside then break end
         if index == fromIndex and ns.RouteStop then stop = ns.RouteStop(stop) end
         if ns.HasMapPoint(stop) then
             mapped[#mapped + 1] = { index = index, stop = stop }
@@ -130,7 +131,25 @@ function ns.PushRoute(plan, fromIndex, reasons)
     reasons = reasons or {}
     local db = ns.CharDB()
     local steps = plan and plan.steps or {}
-    if type(fromIndex) ~= "number" or fromIndex < 1 then fromIndex = 1 end
+    if type(fromIndex) ~= "number" or fromIndex < 1 then
+        clearSpf()
+        ns.activeStep = nil
+        ns.routeStatus = nil
+        ns.routeStatusError = false
+        ns.lastRouteKey = nil
+        ns.lastRouteRouter = nil
+        return
+    end
+    local opened = steps[fromIndex]
+    if type(opened) == "table" and (opened.parked or opened.aside or opened.skipped) then
+        clearSpf()
+        ns.activeStep = nil
+        ns.routeStatus = nil
+        ns.routeStatusError = false
+        ns.lastRouteKey = nil
+        ns.lastRouteRouter = nil
+        return
+    end
 
     if db.navigating ~= true then
         if ns.lastRouteRouter then clearSpf() end
@@ -154,7 +173,7 @@ function ns.PushRoute(plan, fromIndex, reasons)
     local mapped, skipped = mappedStops(steps, fromIndex)
     local signature = signatureOf(mapped, "spf")
     local force = reasons.step or reasons.router or reasons.manual or reasons.plan
-        or reasons.skip or reasons.advance or reasons.rebuild or reasons.abandon or reasons.login
+        or reasons.skip or reasons.aside or reasons.advance or reasons.rebuild or reasons.abandon or reasons.login
     if not force and signature == ns.lastRouteKey and ns.lastRouteRouter == "spf" then return end
 
     ns.activeStep = #steps > 0 and fromIndex or nil

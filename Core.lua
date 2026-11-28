@@ -143,7 +143,7 @@ function ns.CharDB()
     if not ns.ready then
         return {
             tracked = {}, chain = {}, decided = {},
-            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {},
+            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {},
             autoTrack = true,
             navigating = false, guideShown = false,
         }
@@ -161,6 +161,7 @@ function ns.CharDB()
     if type(db.chainOff) ~= "table" then db.chainOff = {} end
     if type(db.chainThrough) ~= "table" then db.chainThrough = {} end
     if type(db.skipped) ~= "table" then db.skipped = {} end
+    if type(db.aside) ~= "table" then db.aside = {} end
     if type(db.handoff) ~= "table" then db.handoff = {} end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
         db.legacyMode = db.mode
@@ -257,12 +258,15 @@ function ns.DropQuestLine(questId)
         if type(db.chainThrough) == "table" then db.chainThrough[id] = nil end
         if type(db.chainOff) == "table" then db.chainOff[id] = nil end
     end
-    if type(db.skipped) == "table" then
-        for key in pairs(db.skipped) do
+    local function dropKeys(bucket)
+        if type(bucket) ~= "table" then return end
+        for key in pairs(bucket) do
             local id = tonumber(tostring(key):match("^(%d+)"))
-            if ids[id] then db.skipped[key] = nil end
+            if ids[id] then bucket[key] = nil end
         end
     end
+    dropKeys(db.skipped)
+    dropKeys(db.aside)
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -316,6 +320,9 @@ function ns.ResetGuide()
     db.handoff = {}
     if type(db.skipped) == "table" then
         for key in pairs(db.skipped) do db.skipped[key] = nil end
+    end
+    if type(db.aside) == "table" then
+        for key in pairs(db.aside) do db.aside[key] = nil end
     end
     ns.routeFrom = nil
     ns.routeOrigin = nil
@@ -500,7 +507,7 @@ end
 local pending = {}
 local IMMEDIATE = {
     manual = true, router = true, step = true, open = true, draw = true,
-    plan = true, skip = true,
+    plan = true, skip = true, aside = true,
 }
 
 local function combatLocked()
@@ -545,6 +552,30 @@ function ns.SkipStep(index)
     ns.routeFrom = nil
     ns.routeOrigin = nil
     ns.RequestRefresh("skip")
+end
+
+function ns.SetAside(index)
+    if not ns.ready then return end
+    local plan = ns.lastPlan
+    local stop = plan and plan.steps and plan.steps[index]
+    if not stop or stop.kind ~= "objective" or stop.aside or not ns.StepKey then return end
+    local db = ns.CharDB()
+    local key = ns.StepKey(stop)
+    db.aside[key] = true
+    if type(db.skipped) == "table" then db.skipped[key] = nil end
+    ns.routeFrom = nil
+    ns.routeOrigin = nil
+    ns.RequestRefresh("aside")
+end
+
+function ns.ClearAside(stop)
+    if not ns.ready or type(stop) ~= "table" or not ns.StepKey then return end
+    local aside = ns.CharDB().aside
+    if type(aside) ~= "table" then return end
+    aside[ns.StepKey(stop)] = nil
+    ns.routeFrom = nil
+    ns.routeOrigin = nil
+    ns.RequestRefresh("aside")
 end
 
 function ns.UndoSkip(index)
@@ -638,8 +669,7 @@ function ns.OpenQuestLog(questId)
 end
 
 local function pruneSkips(rows, plan)
-    local skipped = ns.CharDB().skipped
-    if type(skipped) ~= "table" then return end
+    local db = ns.CharDB()
     local live = {}
     for _, row in ipairs(rows or {}) do
         if type(row.id) == "number" then live[row.id] = true end
@@ -647,10 +677,15 @@ local function pruneSkips(rows, plan)
     for _, stop in ipairs(plan and plan.steps or {}) do
         if type(stop.questId) == "number" then live[stop.questId] = true end
     end
-    for key in pairs(skipped) do
-        local questId = tonumber(tostring(key):match("^(%d+)"))
-        if not questId or not live[questId] then skipped[key] = nil end
+    local function prune(bucket)
+        if type(bucket) ~= "table" then return end
+        for key in pairs(bucket) do
+            local questId = tonumber(tostring(key):match("^(%d+)"))
+            if not questId or not live[questId] then bucket[key] = nil end
+        end
     end
+    prune(db.skipped)
+    prune(db.aside)
 end
 
 local function questInPlan(plan, questId)
@@ -760,11 +795,21 @@ function ns.DropFinishedSteps(plan, rows)
     local byId = rowsById(rows)
     local kept = {}
     local changed = false
-    local skipped = ns.CharDB().skipped
+    local asideDone = false
+    local db = ns.CharDB()
+    local skipped = db.skipped
+    local aside = db.aside
     for _, stop in ipairs(steps) do
         if ns.SyncStop(stop, byId[stop.questId], byId) then
             changed = true
-            if type(skipped) == "table" and ns.StepKey then skipped[ns.StepKey(stop)] = nil end
+            if ns.StepKey then
+                local key = ns.StepKey(stop)
+                if type(skipped) == "table" then skipped[key] = nil end
+                if type(aside) == "table" and aside[key] then
+                    aside[key] = nil
+                    asideDone = true
+                end
+            end
         else
             kept[#kept + 1] = stop
         end
@@ -772,11 +817,8 @@ function ns.DropFinishedSteps(plan, rows)
     if not changed then return false end
     for index = #steps, 1, -1 do steps[index] = nil end
     for index, stop in ipairs(kept) do steps[index] = stop end
-    local start = 1
-    while steps[start] and steps[start].skipped do start = start + 1 end
-    if not steps[start] then start = 1 end
-    if #steps > 0 and start > #steps then start = #steps end
-    ns.windowStart = start
+    ns.windowStart = ns.OpenIndex and ns.OpenIndex(steps) or nil
+    if asideDone then return "aside" end
     return true
 end
 
@@ -815,7 +857,8 @@ local function classifyRemovals(reasons)
     ns.removedIds = nil
     if type(removed) ~= "table" then return end
     local steps = ns.lastPlan and ns.lastPlan.steps
-    local current = steps and steps[ns.windowStart or 1]
+    local currentIndex = ns.windowStart
+    local current = type(currentIndex) == "number" and steps and steps[currentIndex] or nil
     local abandon = false
     local handoffTurnin = false
     for questId in pairs(removed) do
@@ -874,7 +917,7 @@ end
 -- already a step, when auto-add is on and that quest is included.
 -- Finishing a step never does. A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
-    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip then
+    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside then
         return true
     end
     if reasons.accept and ns.CharDB().autoTrack == true then
@@ -943,6 +986,17 @@ function ns.Refresh(reasons)
     end)
 
     local rebuild = needsRebuild(reasons, accepts, rows)
+    if not rebuild and ns.lastPlan and ns.DropFinishedSteps then
+        local dropped = ns.DropFinishedSteps(ns.lastPlan, rows)
+        if dropped == "aside" then
+            rebuild = true
+            reasons.plan = true
+            if ns.CancelTour then ns.CancelTour() end
+        elseif dropped then
+            reasons.advance = true
+            if ns.CancelTour then ns.CancelTour() end
+        end
+    end
     if rebuild then
         reasons.rebuild = true
         local player = ns.PlayerLocation()
@@ -960,8 +1014,8 @@ function ns.Refresh(reasons)
             ns.PromoteStep(plan.steps, origin.key)
         end
         pruneSkips(rows, plan)
-        ns.windowStart = 1
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end
+        ns.windowStart = ns.OpenIndex and ns.OpenIndex(plan.steps) or nil
         if ns.ScheduleTour then
             local pin = reasons.plan and type(origin) == "table" and origin.key or nil
             ns.ScheduleTour(plan, player, pin)
@@ -971,8 +1025,8 @@ function ns.Refresh(reasons)
         end
         rememberHandoffs(plan, rows)
         ns.lastPlan, ns.lastErr = plan, err
-        local fromIndex = ns.windowStart or 1
-        local first = plan.steps and plan.steps[fromIndex]
+        local fromIndex = ns.windowStart
+        local first = type(fromIndex) == "number" and plan.steps and plan.steps[fromIndex] or nil
         local giver = first and ns.AcceptTarget and ns.AcceptTarget(first)
         ns.acceptRouted = (type(giver) == "table" and ns.HasMapPoint and ns.HasMapPoint(giver)) and true or nil
         if ns.ShouldPushRoute and ns.ShouldPushRoute(reasons) and ns.PushRoute then
@@ -988,11 +1042,6 @@ function ns.Refresh(reasons)
     if reasons.step and type(routeFrom) == "number" and routeFrom >= 1 then
         ns.windowStart = routeFrom
     end
-    if ns.DropFinishedSteps and ns.DropFinishedSteps(plan, rows) then
-        reasons.advance = true
-        -- A sort still in flight would replace the order. Finishing a step must not.
-        if ns.CancelTour then ns.CancelTour() end
-    end
     if ns.QuestView then
         plan.quests = ns.QuestView(rows)
         if ns.WithPendingQuests then
@@ -1000,12 +1049,12 @@ function ns.Refresh(reasons)
         end
     end
     rememberHandoffs(plan, rows)
-    local current = plan and plan.steps and plan.steps[ns.windowStart or 1]
+    local current = type(ns.windowStart) == "number" and plan and plan.steps and plan.steps[ns.windowStart] or nil
     local giver = current and ns.AcceptTarget and ns.AcceptTarget(current)
     local redirect = type(giver) == "table" and ns.HasMapPoint and ns.HasMapPoint(giver)
     if redirect or ns.acceptRouted then reasons.handoff = true end
     ns.acceptRouted = redirect and true or nil
-    local fromIndex = ns.windowStart or 1
+    local fromIndex = ns.windowStart
     if ns.ShouldPushRoute and ns.ShouldPushRoute(reasons) and ns.PushRoute then
         ns.PushRoute(plan, fromIndex, reasons)
     end

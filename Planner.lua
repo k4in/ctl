@@ -18,6 +18,7 @@ function ns.PromoteStep(steps, key)
     for index, stop in ipairs(steps) do
         if ns.StepKey(stop) == key then
             stop.skipped = nil
+            if stop.parked or stop.aside then return end
             if index ~= 1 then
                 table.remove(steps, index)
                 table.insert(steps, 1, stop)
@@ -27,22 +28,129 @@ function ns.PromoteStep(steps, key)
     end
 end
 
-function ns.ApplySkips(ordered)
-    local db = ns.CharDB()
-    if type(db.skipped) ~= "table" then return ordered end
-    local head, tail = {}, {}
-    for _, stop in ipairs(ordered) do
-        if db.skipped[ns.StepKey(stop)] then
-            stop.skipped = true
-            tail[#tail + 1] = stop
-        else
-            head[#head + 1] = stop
+-- A skipped or on-the-side step holds everything that cannot be done before it.
+-- Another objective of the same quest does not. One held objective is enough
+-- to hold that quest's turn-in, and the turn-in holds every later chain quest.
+function ns.SplitHeld(stops)
+    local free, parked, aside = {}, {}, {}
+    if type(stops) ~= "table" then return free, parked, aside end
+    local db = ns.CharDB and ns.CharDB() or nil
+    local skippedDb = type(db) == "table" and db.skipped or nil
+    local asideDb = type(db) == "table" and db.aside or nil
+    local objectives, turnin, accept = {}, {}, {}
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" then
+            local key = ns.StepKey(stop)
+            local isSkipped = type(skippedDb) == "table" and skippedDb[key] and true or false
+            local isAside = stop.kind == "objective" and type(asideDb) == "table" and asideDb[key] and true or false
+            stop.skipped = isSkipped or nil
+            stop.aside = isAside or nil
+            stop.parked = nil
+            local questId = stop.questId
+            if stop.kind == "objective" then
+                local list = objectives[questId]
+                if not list then
+                    list = {}
+                    objectives[questId] = list
+                end
+                list[#list + 1] = stop
+            elseif stop.kind == "accept" then
+                accept[questId] = stop
+            elseif stop.kind == "turnin" then
+                turnin[questId] = stop
+            end
         end
     end
-    for _, stop in ipairs(tail) do
-        head[#head + 1] = stop
+    local held = {}
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" and (stop.skipped or stop.aside) then held[stop] = true end
     end
-    return head
+    local function requires(stop)
+        local list = {}
+        if stop.kind == "turnin" then
+            for _, obj in ipairs(objectives[stop.questId] or {}) do list[#list + 1] = obj end
+        end
+        if stop.afterAccept then
+            local earlier = accept[stop.afterAccept]
+            if earlier then list[#list + 1] = earlier end
+        end
+        if stop.afterTurnin then
+            local prev = turnin[stop.afterTurnin]
+            if prev then
+                list[#list + 1] = prev
+            else
+                for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do list[#list + 1] = obj end
+            end
+        end
+        return list
+    end
+    local changed = true
+    while changed do
+        changed = false
+        for _, stop in ipairs(stops) do
+            if type(stop) == "table" and not held[stop] then
+                for _, earlier in ipairs(requires(stop)) do
+                    if held[earlier] then
+                        held[stop] = true
+                        changed = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+    for _, stop in ipairs(stops) do
+        if type(stop) ~= "table" then
+        elseif stop.aside then
+            aside[#aside + 1] = stop
+        elseif held[stop] then
+            stop.parked = true
+            parked[#parked + 1] = stop
+        else
+            free[#free + 1] = stop
+        end
+    end
+    return free, parked, aside
+end
+
+-- Keep the active order. Parked steps move behind it, still in quest order.
+-- On-the-side objectives stay on the plan so their progress can update, but
+-- they are not part of the route.
+function ns.ApplySkips(ordered)
+    if type(ordered) ~= "table" then return ordered end
+    local free, parked, aside = ns.SplitHeld(ordered)
+    local result = {}
+    for _, stop in ipairs(free) do
+        stop.parked = nil
+        stop.aside = nil
+        result[#result + 1] = stop
+    end
+    if #parked > 0 and ns.OrderStops then
+        local tail = ns.OrderStops(parked, nil, {}, nil, nil, false, true)
+        if type(tail) == "table" then
+            for _, stop in ipairs(tail) do
+                stop.parked = true
+                stop.aside = nil
+                result[#result + 1] = stop
+            end
+        end
+    end
+    for _, stop in ipairs(aside) do
+        stop.aside = true
+        stop.parked = nil
+        result[#result + 1] = stop
+    end
+    return result
+end
+
+function ns.OpenIndex(steps)
+    if type(steps) ~= "table" then return nil end
+    for index, stop in ipairs(steps) do
+        if type(stop) == "table" and not stop.skipped and not stop.parked and not stop.aside then
+            return index
+        end
+    end
+    return nil
 end
 
 -- The guide lists every remaining step. Routing still sends only the next few.
@@ -224,7 +332,7 @@ function ns.StampTravel(steps, player, cost)
     local previous
     for _, stop in ipairs(steps) do
         stop.travelSeconds = nil
-        if not stop.skipped and hasPoint(stop) then
+        if not stop.skipped and not stop.parked and not stop.aside and hasPoint(stop) then
             local seconds = cost(previous, stop)
             if type(seconds) == "number" and seconds >= 0 and seconds < UNREACHABLE then
                 stop.travelSeconds = seconds
@@ -827,22 +935,35 @@ end
 -- Shortest travel order that still turns a quest in after its objectives and
 -- accepts a follow-up before that follow-up's own steps. Steps without a point
 -- stay attached to their quest and do not pull the tour.
-function ns.OrderStops(stops, _, player, cost, pinKey, thorough)
+function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw)
     player = player or {}
     cost = cost or function(fromStop, toStop)
         return ns.CheapTravel(player, fromStop, toStop)
     end
-    local pool, tail = {}, {}
-    local skipped = ns.CharDB and ns.CharDB().skipped or nil
-    for _, stop in ipairs(stops or {}) do
-        local key = ns.StepKey(stop)
-        if type(skipped) == "table" and skipped[key] then
-            stop.skipped = true
-            tail[#tail + 1] = stop
-        else
-            stop.skipped = nil
-            pool[#pool + 1] = stop
+    if not raw then
+        local free, parked, aside = ns.SplitHeld(stops)
+        local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true)
+        if type(ordered) ~= "table" then ordered = {} end
+        if #parked > 0 then
+            local tailOrder = ns.OrderStops(parked, nil, player, cost, nil, false, true)
+            if type(tailOrder) == "table" then
+                for _, stop in ipairs(tailOrder) do
+                    stop.parked = true
+                    stop.aside = nil
+                    ordered[#ordered + 1] = stop
+                end
+            end
         end
+        for _, stop in ipairs(aside) do
+            stop.aside = true
+            stop.parked = nil
+            ordered[#ordered + 1] = stop
+        end
+        return ordered
+    end
+    local pool, tail = {}, {}
+    for _, stop in ipairs(stops or {}) do
+        if type(stop) == "table" then pool[#pool + 1] = stop end
     end
 
     local objectives, turnin, accept = {}, {}, {}
@@ -1017,7 +1138,8 @@ function ns.ChoosePlaces(steps, player, cost, pinKey)
     if type(steps) ~= "table" or type(cost) ~= "function" then return false end
     local pending = false
     for _, stop in ipairs(steps) do
-        if not stop.skipped and type(stop.places) == "table" and #stop.places >= 2 then
+        if not stop.skipped and not stop.parked and not stop.aside
+            and type(stop.places) == "table" and #stop.places >= 2 then
             if not (type(pinKey) == "string" and ns.StepKey(stop) == pinKey) then
                 pending = true
                 break
@@ -1030,7 +1152,9 @@ function ns.ChoosePlaces(steps, player, cost, pinKey)
     -- score is the whole chain, not the distance from the player.
     local chain = {}
     for _, stop in ipairs(steps) do
-        if not stop.skipped and hasPoint(stop) then chain[#chain + 1] = stop end
+        if not stop.skipped and not stop.parked and not stop.aside and hasPoint(stop) then
+            chain[#chain + 1] = stop
+        end
     end
     if #chain == 0 then return false end
 
@@ -1413,11 +1537,7 @@ function ns.ApplyTour(plan, ordered, epoch)
         if not seen[stop] then nextSteps[#nextSteps + 1] = stop end
     end
     plan.steps = ns.ApplySkips(nextSteps)
-    local start = 1
-    while plan.steps[start] and plan.steps[start].skipped do start = start + 1 end
-    if not plan.steps[start] then start = 1 end
-    if #plan.steps > 0 and start > #plan.steps then start = #plan.steps end
-    ns.windowStart = start
+    ns.windowStart = ns.OpenIndex(plan.steps)
     ns.tourPending = false
     ns.travelReady = true
     if ns.Render then ns.Render(plan, ns.lastErr) end

@@ -338,9 +338,9 @@ local function redIconButton(parent, texture, fallback)
 end
 
 local questsButton = CreateFrame("Button", nil, guide, "UIPanelButtonTemplate")
-questsButton:SetSize(80, 22)
+questsButton:SetSize(64, 22)
 questsButton:SetPoint("TOPRIGHT", -36, -12)
-questsButton:SetText("Quests")
+questsButton:SetText("Plan")
 
 local optionsButton = redIconButton(guide, "Interface\\Buttons\\UI-OptionsButton", "Interface\\Icons\\INV_Misc_Gear_01")
 optionsButton:SetPoint("RIGHT", questsButton, "LEFT", -6, 0)
@@ -407,6 +407,8 @@ guide.subtitle:SetPoint("RIGHT", navButton, "LEFT", -8, 0)
 local stepScroll = scroller(guide, "ClearTheLogStepScroll", 16, -48, -34, 108)
 local stepRows = {}
 local currentCard
+local asideHost
+local asideHeight = 0
 local listAnchorTop
 
 local calcBar = CreateFrame("Frame", nil, guide)
@@ -440,14 +442,21 @@ end)
 local function placeStepList(busy)
     local cardH = 0
     if currentCard and currentCard:IsShown() then cardH = currentCard:GetHeight() or 0 end
-    local top = busy and -74 or -48
-    if cardH > 0 then top = top - cardH - 6 end
+    local cardY = busy and -74 or -48
     if currentCard then
         currentCard:ClearAllPoints()
-        local cardY = busy and -74 or -48
         currentCard:SetPoint("TOPLEFT", guide, "TOPLEFT", 16, cardY)
         currentCard:SetPoint("TOPRIGHT", guide, "TOPRIGHT", -34, cardY)
     end
+    local asideY = cardY
+    if cardH > 0 then asideY = asideY - cardH - 6 end
+    if asideHost then
+        asideHost:ClearAllPoints()
+        asideHost:SetPoint("TOPLEFT", guide, "TOPLEFT", 16, asideY)
+        asideHost:SetPoint("TOPRIGHT", guide, "TOPRIGHT", -34, asideY)
+    end
+    local top = asideY
+    if asideHeight > 0 then top = top - asideHeight - 6 end
     if top == listAnchorTop then return end
     listAnchorTop = top
     stepScroll:ClearAllPoints()
@@ -632,7 +641,7 @@ local function stepRow(parent)
             GameTooltip:AddLine("Clears the skip and recalculates the plan from your current location.", 1, 1, 1, true)
         else
             GameTooltip:SetText("Skip", 1, 0.82, 0)
-            GameTooltip:AddLine("Rebuilds the guide from your current location. This step stays at the end.", 1, 1, 1, true)
+            GameTooltip:AddLine("Rebuilds the guide from your current location. This step stays at the end, and so do the turn-in and later quests.", 1, 1, 1, true)
         end
         GameTooltip:Show()
     end)
@@ -961,11 +970,34 @@ currentCard.action:SetScript("OnEnter", function(self)
         GameTooltip:AddLine("Clears the skip and recalculates the plan from your current location.", 1, 1, 1, true)
     else
         GameTooltip:SetText("Skip", 1, 0.82, 0)
-        GameTooltip:AddLine("Rebuilds the guide from your current location. This step stays at the end.", 1, 1, 1, true)
+        GameTooltip:AddLine("Rebuilds the guide from your current location. This step stays at the end, and so do the turn-in and later quests.", 1, 1, 1, true)
     end
     GameTooltip:Show()
 end)
 currentCard.action:SetScript("OnLeave", function() GameTooltip:Hide() end)
+currentCard.aside = CreateFrame("Button", nil, currentCard)
+currentCard.aside:SetSize(22, 22)
+currentCard.aside:SetPoint("RIGHT", currentCard.action, "LEFT", -4, 0)
+currentCard.aside:RegisterForClicks("LeftButtonUp")
+currentCard.aside:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+currentCard.aside:SetNormalTexture("Interface\\Minimap\\Tracking\\TrivialQuests")
+currentCard.aside:SetPushedTexture("Interface\\Minimap\\Tracking\\TrivialQuests")
+do
+    local icon = currentCard.aside:GetNormalTexture()
+    if icon then icon:SetVertexColor(0.45, 0.72, 1) end
+end
+currentCard.aside:SetScript("OnClick", function()
+    if silent or not currentCard.index or not currentCard.stop then return end
+    if ns.SetAside then ns.SetAside(currentCard.index) end
+end)
+currentCard.aside:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("On the side", 0.45, 0.72, 1)
+    GameTooltip:AddLine("Do this alongside the current step. The turn-in and later quests wait until it is done.", 1, 1, 1, true)
+    GameTooltip:Show()
+end)
+currentCard.aside:SetScript("OnLeave", function() GameTooltip:Hide() end)
+currentCard.aside:Hide()
 currentCard.drop = CreateFrame("Button", nil, currentCard)
 currentCard.drop:SetSize(22, 22)
 currentCard.drop:SetPoint("RIGHT", currentCard.action, "LEFT", -4, 0)
@@ -1022,7 +1054,8 @@ local function paintCurrentCard(stop, index)
     currentCard.index = index
     currentCard:Show()
     local showDrop = waitingToAccept(stop)
-    local inset = showDrop and 64 or 36
+    local showAside = stop.kind == "objective" and not stop.skipped
+    local inset = (showDrop and 64 or 36) + (showAside and 26 or 0)
     local marked = paintMark(currentCard, stop, true)
     local textLeft = marked and 40 or 12
     currentCard.header:ClearAllPoints()
@@ -1036,23 +1069,117 @@ local function paintCurrentCard(stop, index)
     currentCard:SetHeight(height)
     paintSkipIcon(currentCard.action, stop.skipped and true or false)
     currentCard.action:Show()
+    if showAside then currentCard.aside:Show() else currentCard.aside:Hide() end
     if showDrop then currentCard.drop:Show() else currentCard.drop:Hide() end
+end
+
+asideHost = CreateFrame("Frame", nil, guide)
+asideHost:SetHeight(1)
+asideHost:Hide()
+local asideCards = {}
+
+local function ensureAsideCard(index)
+    local card = asideCards[index]
+    if card then return card end
+    card = CreateFrame("Frame", nil, asideHost)
+    card:SetHeight(40)
+    card:EnableMouse(true)
+    local back = card:CreateTexture(nil, "BACKGROUND")
+    back:SetAllPoints()
+    back:SetColorTexture(0.22, 0.48, 0.85, 0.2)
+    local edge = card:CreateTexture(nil, "ARTWORK")
+    edge:SetPoint("TOPLEFT", 0, 0)
+    edge:SetPoint("BOTTOMLEFT", 0, 0)
+    edge:SetWidth(4)
+    edge:SetColorTexture(0.35, 0.62, 1, 1)
+    card.line = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    card.line:SetPoint("TOPLEFT", 12, -4)
+    card.line:SetPoint("RIGHT", card, "RIGHT", -32, 0)
+    card.line:SetJustifyH("LEFT")
+    clip(card.line)
+    card.sub = card:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    card.sub:SetPoint("BOTTOMLEFT", 12, 4)
+    card.sub:SetPoint("RIGHT", card, "RIGHT", -32, 0)
+    card.sub:SetJustifyH("LEFT")
+    clip(card.sub)
+    card.back = CreateFrame("Button", nil, card)
+    card.back:SetSize(18, 18)
+    card.back:SetPoint("RIGHT", -6, 0)
+    card.back:RegisterForClicks("LeftButtonUp")
+    card.back:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    paintSkipIcon(card.back, true)
+    card.back:SetScript("OnClick", function()
+        if silent or not card.stop then return end
+        if ns.ClearAside then ns.ClearAside(card.stop) end
+    end)
+    card.back:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Back in the plan", 0.45, 0.72, 1)
+        GameTooltip:AddLine("Puts this step back into the route and recalculates the plan.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    card.back:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    card:SetScript("OnMouseUp", function(_, button)
+        if silent or button ~= "LeftButton" or not card.stop then return end
+        if ns.OpenQuestLog then ns.OpenQuestLog(card.stop.questId) end
+    end)
+    asideCards[index] = card
+    return card
+end
+
+local function paintAsideCards(steps)
+    local found = {}
+    for index, stop in ipairs(steps or {}) do
+        if stop.aside then found[#found + 1] = { index = index, stop = stop } end
+    end
+    if #found == 0 then
+        asideHeight = 0
+        asideHost:Hide()
+        for _, card in ipairs(asideCards) do card:Hide() end
+        return
+    end
+    local y = 0
+    for index, item in ipairs(found) do
+        local card = ensureAsideCard(index)
+        local stop = item.stop
+        card.stop = stop
+        local _, label = stepCaption(stop, false)
+        card.line:SetText(label)
+        card.line:SetTextColor(0.75, 0.88, 1)
+        local bits = { "On the side" }
+        if stop.questName and stop.questName ~= "" then bits[#bits + 1] = stop.questName end
+        local progress = ns.ProgressLabel and ns.ProgressLabel(stop)
+        if progress then bits[#bits + 1] = progress end
+        card.sub:SetText(table.concat(bits, "   ·   "))
+        card:ClearAllPoints()
+        card:SetPoint("TOPLEFT", asideHost, "TOPLEFT", 0, -y)
+        card:SetPoint("TOPRIGHT", asideHost, "TOPRIGHT", 0, -y)
+        card:Show()
+        y = y + 44
+    end
+    for index = #found + 1, #asideCards do asideCards[index]:Hide() end
+    asideHeight = y - 4
+    asideHost:SetHeight(math.max(asideHeight, 1))
+    asideHost:Show()
 end
 
 local function fillSteps(steps)
     local list = steps or {}
     local indexes = ns.VisibleStepIndexes and ns.VisibleStepIndexes(list) or {}
-    local current = ns.windowStart or 1
-    if type(current) ~= "number" or current < 1 then current = 1 end
-    if #list > 0 and current > #list then current = #list end
-    -- The pinned card already shows the current step. The list starts at the next one.
+    local current = ns.windowStart
+    if type(current) ~= "number" or current < 1 or not list[current] or list[current].aside then
+        current = nil
+    end
+    -- The pinned card already shows the current step. On-the-side steps are cards.
     local shown = {}
     local empty = #list == 0 or #indexes == 0
     if not empty then
         for _, index in ipairs(indexes) do
-            if index ~= current then shown[#shown + 1] = index end
+            local stop = list[index]
+            if index ~= current and not (stop and stop.aside) then shown[#shown + 1] = index end
         end
     end
+    paintAsideCards(list)
     local count = empty and 1 or #shown
     local y = 0
     for rowIndex = 1, count do
@@ -1109,6 +1236,7 @@ local function fillSteps(steps)
             end
             if stop.note and stop.note ~= "" then bits[#bits + 1] = stop.note end
             if stop.skipped then bits[#bits + 1] = "skipped" end
+            if stop.parked and not stop.skipped then bits[#bits + 1] = "later" end
             if ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
                 bits[#bits + 1] = "no map"
             end
@@ -1136,7 +1264,7 @@ local function fillSteps(steps)
     end
     for index = count + 1, #stepRows do stepRows[index]:Hide() end
     fit(stepScroll, math.max(y, 1))
-    paintCurrentCard(#list > 0 and list[current] or nil, current)
+    paintCurrentCard(current and list[current] or nil, current)
     placeStepList(ns.tourPending and true or false)
     return #indexes
 end
@@ -1218,13 +1346,20 @@ end
 local quests = chrome("ClearTheLogQuests", 500, 540, "posQuests", 0, -10, nil, {
     minW = 400, minH = 280, sizeKey = "sizeQuests",
 })
-quests.title:SetText("Quests")
-quests.subtitle:SetText("Log")
+quests.title:SetText("Plan")
+quests.subtitle:SetText("")
 ns.quests = quests
+
+local planPage = "Log"
+local planTabButtons = {}
+local wipLabel = quests:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+wipLabel:SetPoint("CENTER", 0, -10)
+wipLabel:SetText("WiP")
+wipLabel:Hide()
 
 local addAll = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
 addAll:SetSize(120, 22)
-addAll:SetPoint("TOPLEFT", 24, -44)
+addAll:SetPoint("TOPLEFT", 24, -70)
 addAll:SetText("Add all")
 bindTip(addAll, "Add all", "Puts every quest in the log into the guide. Follow-ups stay as you set them on each chain.")
 addAll:SetScript("OnClick", function()
@@ -1241,24 +1376,61 @@ removeAll:SetScript("OnClick", function()
 end)
 
 local questHint = quests:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-questHint:SetPoint("TOPLEFT", 24, -72)
+questHint:SetPoint("TOPLEFT", 24, -98)
 questHint:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
 questHint:SetJustifyH("LEFT")
 questHint:SetWordWrap(true)
 questHint:SetText("Check a quest to put it in the guide. Toggle all turns every later quest in its chain on or off.")
 
-local questScroll = scroller(quests, "ClearTheLogQuestScroll", 16, -116, -34, 36)
+local questScroll = scroller(quests, "ClearTheLogQuestScroll", 16, -142, -34, 36)
+local questStatus = quests:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+questStatus:SetPoint("BOTTOMLEFT", 24, 16)
+questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
+questStatus:SetJustifyH("LEFT")
+
+local function showPlanPage(name)
+    planPage = name
+    local log = name == "Log"
+    addAll:SetShown(log)
+    removeAll:SetShown(log)
+    questHint:SetShown(log)
+    questScroll:SetShown(log)
+    questStatus:SetShown(log)
+    wipLabel:SetShown(not log)
+    for _, button in ipairs(planTabButtons) do
+        local font = button.GetFontString and button:GetFontString() or nil
+        if font then
+            if button.page == name then
+                font:SetTextColor(1, 0.82, 0)
+            else
+                font:SetTextColor(0.7, 0.7, 0.7)
+            end
+        end
+    end
+end
+
+local previousTab
+for _, name in ipairs({ "Log", "Quests", "Utility", "Manual" }) do
+    local button = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
+    button:SetSize(78, 22)
+    button:SetText(name)
+    button.page = name
+    if previousTab then
+        button:SetPoint("LEFT", previousTab, "RIGHT", 6, 0)
+    else
+        button:SetPoint("TOPLEFT", 24, -40)
+    end
+    button:SetScript("OnClick", function() showPlanPage(name) end)
+    planTabButtons[#planTabButtons + 1] = button
+    previousTab = button
+end
+showPlanPage("Log")
 local questRows = {}
 local questHeaders = {}
 local questEmpty = questScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 questEmpty:SetPoint("TOPLEFT", questScroll.child, "TOPLEFT", 4, 0)
 questEmpty:SetJustifyH("LEFT")
 questEmpty:Hide()
-
-local questStatus = quests:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-questStatus:SetPoint("BOTTOMLEFT", 24, 16)
-questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
-questStatus:SetJustifyH("LEFT")
 
 local ROW_CHAIN = 24
 local chainRows = {}
@@ -1733,7 +1905,7 @@ end
 questsButton:SetScript("OnClick", function()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end)
-bindTip(questsButton, "Quests", "Chooses which quests are in the guide. Toggle all turns every later quest in a chain on or off.")
+bindTip(questsButton, "Plan", "Opens the plan. Log is the quest log. Quests, Utility, and Manual come later.")
 
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
