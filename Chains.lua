@@ -182,6 +182,7 @@ function ns.AdjustChain(questId, clickedId)
     db.chainOff[questId] = nil
     db.decided[questId] = true
     ns.MarkChainFollowups(questId, chain, through)
+    if ns.RetargetAcceptOnly then ns.RetargetAcceptOnly(questId) end
     return true
 end
 
@@ -204,6 +205,89 @@ function ns.ToggleChainFollowups(questId)
     if type(ns.SetChainFollowups) ~= "function" then return false end
     ns.SetChainFollowups(questId, not ns.AllFollowupsIncluded(questId))
     return true
+end
+
+-- The box stores the option on the quest that is only accepted, so it still
+-- applies after that quest enters the log and the previous one is gone.
+local function explicitChain(db, questId)
+    if type(db.chainThrough) == "table" and type(db.chainThrough[questId]) == "number" then return true end
+    if type(db.chain) == "table" and (db.chain[questId] == true or db.chain[questId] == false) then return true end
+    if type(db.chainOff) == "table" and db.chainOff[questId] == true then return true end
+    return false
+end
+
+function ns.IsAcceptOnly(questId)
+    local box = ns.CharDB().acceptOnly
+    return type(box) == "table" and box[questId] == true
+end
+
+function ns.AcceptOnlyArmed(anchorId)
+    local box = ns.CharDB().acceptOnly
+    if type(box) ~= "table" or type(anchorId) ~= "number" then return false end
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(anchorId) or nil
+    local ids = chain and type(chain.ids) == "table" and chain.ids or { anchorId }
+    for _, id in ipairs(ids) do
+        if box[id] == true then return true end
+    end
+    return false
+end
+
+-- A quest still in the log uses its cutoff. A header that is only waiting to
+-- be accepted uses the reserved handoff prefix, which is the plan's reach.
+function ns.AcceptOnlyTarget(anchorId)
+    if type(anchorId) ~= "number" then return nil end
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(anchorId) or nil
+    if type(chain) ~= "table" or type(chain.ids) ~= "table" then return anchorId end
+    local db = ns.CharDB()
+    local waiting = type(db.handoff) == "table" and db.handoff[anchorId] ~= nil
+    if not waiting or explicitChain(db, anchorId) then
+        return ns.ChainCutoff(anchorId, chain)
+    end
+    local index = chain.index or 1
+    local best = anchorId
+    for at, id in ipairs(chain.ids) do
+        if at > index then
+            if db.handoff[id] == nil then break end
+            best = id
+        end
+    end
+    return best
+end
+
+function ns.SetAcceptOnly(anchorId, enabled)
+    if type(anchorId) ~= "number" then return end
+    local db = ns.CharDB()
+    if type(db.acceptOnly) ~= "table" then db.acceptOnly = {} end
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(anchorId) or nil
+    local ids = chain and type(chain.ids) == "table" and chain.ids or { anchorId }
+    for _, id in ipairs(ids) do db.acceptOnly[id] = nil end
+    if not enabled then return end
+    local target = ns.AcceptOnlyTarget(anchorId)
+    if type(target) == "number" then db.acceptOnly[target] = true end
+end
+
+function ns.RetargetAcceptOnly(anchorId)
+    if not ns.AcceptOnlyArmed(anchorId) then return end
+    ns.SetAcceptOnly(anchorId, true)
+end
+
+-- Keep the mark while the quest is in the log, still reserved, or still part
+-- of a chain that has a quest in the log. prune runs before the next plan.
+function ns.AcceptOnlyKept(questId, live)
+    if type(questId) ~= "number" then return false end
+    if type(live) == "table" and live[questId] then return true end
+    local db = ns.CharDB()
+    if type(db.handoff) == "table" and db.handoff[questId] ~= nil then return true end
+    if type(live) ~= "table" then return false end
+    for anchor in pairs(live) do
+        local chain = ns.ChainInfo(anchor)
+        if type(chain) == "table" and type(chain.ids) == "table" then
+            for _, id in ipairs(chain.ids) do
+                if id == questId then return true end
+            end
+        end
+    end
+    return false
 end
 
 function ns.ChainLabel(chain)

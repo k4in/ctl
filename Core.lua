@@ -143,7 +143,7 @@ function ns.CharDB()
     if not ns.ready then
         return {
             tracked = {}, chain = {}, decided = {},
-            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {},
+            ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {},
             autoTrack = true,
             navigating = false, guideShown = false,
         }
@@ -162,6 +162,7 @@ function ns.CharDB()
     if type(db.chainThrough) ~= "table" then db.chainThrough = {} end
     if type(db.skipped) ~= "table" then db.skipped = {} end
     if type(db.aside) ~= "table" then db.aside = {} end
+    if type(db.acceptOnly) ~= "table" then db.acceptOnly = {} end
     if type(db.handoff) ~= "table" then db.handoff = {} end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
         db.legacyMode = db.mode
@@ -219,6 +220,9 @@ function ns.SetChainFollowups(questId, enabled)
     if type(ns.MarkChainFollowups) == "function" then
         ns.MarkChainFollowups(questId, chain, through)
     end
+    if type(ns.RetargetAcceptOnly) == "function" then
+        ns.RetargetAcceptOnly(questId)
+    end
 end
 
 function ns.SetIncluded(questId, included)
@@ -267,6 +271,9 @@ function ns.DropQuestLine(questId)
     end
     dropKeys(db.skipped)
     dropKeys(db.aside)
+    if type(db.acceptOnly) == "table" then
+        for id in pairs(ids) do db.acceptOnly[id] = nil end
+    end
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -324,6 +331,7 @@ function ns.ResetGuide()
     if type(db.aside) == "table" then
         for key in pairs(db.aside) do db.aside[key] = nil end
     end
+    db.acceptOnly = {}
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -465,6 +473,11 @@ local function pruneSaved(rows)
             -- An explicit exclusion has to survive leaving the log, or the next
             -- accept looks like a brand-new quest and auto-add puts it back.
             if not live[questId] and not excluded(questId) then bucket[questId] = nil end
+        end
+    end
+    if type(db.acceptOnly) == "table" and type(ns.AcceptOnlyKept) == "function" then
+        for questId in pairs(db.acceptOnly) do
+            if not ns.AcceptOnlyKept(questId, live) then db.acceptOnly[questId] = nil end
         end
     end
 end
@@ -1156,6 +1169,7 @@ SlashCmdList.CLEARTHELOG = function(message)
         local db = ns.CharDB()
         db.tracked, db.chain, db.decided = {}, {}, {}
         db.ignored, db.selected, db.chainOff, db.chainThrough = {}, {}, {}, {}
+        db.acceptOnly = {}
         db.legacyMode = nil
         db.mode = nil
         ns.Say("Quest selection reset. Quests in your log are in the guide again.")

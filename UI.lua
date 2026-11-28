@@ -798,7 +798,7 @@ local function stepCaption(stop, current)
     if stop.kind == "accept" then
         local name = stop.acceptName
         if type(name) ~= "string" or name == "" then name = questTitle(stop) end
-        return "Accept", name
+        return stop.acceptOnly and "Accept only" or "Accept", name
     end
     if stop.kind == "turnin" then
         local tag = "Turn in"
@@ -1669,6 +1669,26 @@ local function questRow(parent)
     row.toggleAll:SetScript("OnLeave", hideQuestTip)
     row.toggleAll:Hide()
 
+    row.acceptOnly = CreateFrame("CheckButton", nil, row)
+    row.acceptOnly:SetSize(18, 18)
+    row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
+    styleCheck(row.acceptOnly)
+    row.acceptOnly:SetScript("OnClick", function(self)
+        if silent or row.acceptOnlyLock or not row.questId then return end
+        if ns.SetAcceptOnly then ns.SetAcceptOnly(row.questId, self:GetChecked() and true or false) end
+        if ns.RequestRefresh then ns.RequestRefresh("manual") end
+    end)
+    row.acceptOnly:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Accept only", 1, 0.82, 0)
+        GameTooltip:AddLine("The last quest included in this chain is accepted, and its objectives are left out.", 1, 1, 1, true)
+        GameTooltip:AddLine("Quests before that one are still completed. Including a later quest moves this there.", 0.8, 0.8, 0.8, true)
+        GameTooltip:AddLine("If that quest is already in your log, the guide leaves it out until you clear this.", 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    row.acceptOnly:SetScript("OnLeave", hideQuestTip)
+    row.acceptOnly:Hide()
+
     row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     clip(row.name)
 
@@ -1793,21 +1813,37 @@ local function fillQuests(plan)
             end
 
             local hasLater = chain and type(chain.index) == "number" and type(chain.total) == "number" and chain.index < chain.total
+            local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
             row.name:ClearAllPoints()
             row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
             row.hit:ClearAllPoints()
             row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
             row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+            row.acceptOnly:ClearAllPoints()
             if hasLater then
                 row.toggleAll:Show()
-                row.name:SetPoint("RIGHT", row.toggleAll, "LEFT", -6, 0)
-                row.hit:SetPoint("RIGHT", row.toggleAll, "LEFT", -4, 0)
-            elseif chain then
+                row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
+            else
                 row.toggleAll:Hide()
+                if chain then
+                    row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+                else
+                    row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                end
+            end
+            if hasLater or armed then
+                row.acceptOnly:Show()
+                row.acceptOnlyLock = true
+                row.acceptOnly:SetChecked(armed and true or false)
+                row.acceptOnlyLock = false
+                row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
+                row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
+            elseif chain then
+                row.acceptOnly:Hide()
                 row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
                 row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
             else
-                row.toggleAll:Hide()
+                row.acceptOnly:Hide()
                 row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
                 row.hit:SetPoint("RIGHT", row, "RIGHT", 0, 0)
             end

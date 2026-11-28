@@ -1378,8 +1378,11 @@ function ns.BuildPlan(rows, player)
         local chain = quest and quest.chain or nil
 
         if ns.IsIncluded(row.id) then
+            local acceptOnlyHere = ns.IsAcceptOnly and ns.IsAcceptOnly(row.id) or false
             local questStops
-            if dbReady and ns.QuestExists(row.id) then
+            if acceptOnlyHere then
+                questStops = {}
+            elseif dbReady and ns.QuestExists(row.id) then
                 local ok, result = pcall(ns.CollectStops, row.id, {
                     player = player,
                     questName = name,
@@ -1416,6 +1419,7 @@ function ns.BuildPlan(rows, player)
                             lines = {},
                             followup = true,
                             afterTurnin = previousId,
+                            acceptOnly = ns.IsAcceptOnly and ns.IsAcceptOnly(nextId) and true or nil,
                         })
                         if not ok or type(followStops) ~= "table" then break end
                         attachFollowup(previousTurnin, followStops, followName, nextId)
@@ -1463,6 +1467,7 @@ function ns.BuildPlan(rows, player)
                 lines = {},
                 followup = true,
                 afterTurnin = previousId,
+                acceptOnly = ns.IsAcceptOnly and ns.IsAcceptOnly(acceptId) and true or nil,
             })
             if ok and type(followStops) == "table" then
                 if previousTurnin then

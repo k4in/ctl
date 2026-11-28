@@ -884,6 +884,20 @@ local function objectiveText(entry, index, fallback)
     return fallback
 end
 
+-- Accept-only keeps the giver step and drops the objectives and the turn-in.
+-- A quest already in the log has no accept step, so it leaves the route.
+function ns.KeepAcceptStep(stops, acceptOnly, followup)
+    if not acceptOnly then return stops end
+    if not followup or type(stops) ~= "table" then return {} end
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" and stop.kind == "accept" then
+            stop.acceptOnly = true
+            return { stop }
+        end
+    end
+    return {}
+end
+
 function ns.CollectStops(questId, spec)
     local stops = {}
     local player = spec.player
@@ -1158,7 +1172,7 @@ function ns.CollectStops(questId, spec)
         end
     end
 
-    return stops
+    return ns.KeepAcceptStep(stops, spec.acceptOnly, spec.followup)
 end
 
 local function cleanText(text)
