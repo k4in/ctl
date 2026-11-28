@@ -697,8 +697,10 @@ end
 function ns.SyncStop(stop, row, inLog)
     if type(stop) ~= "table" then return false end
     local present = type(row) == "table"
-    if present and stop.followup then
+    -- Once the quest is in the log it is no longer a catalog plan or a reserved follow-up.
+    if present and (stop.followup or stop.planned) then
         stop.followup = nil
+        stop.planned = nil
         if stop.note == "not in the log yet" then stop.note = nil end
     end
     local questId = stop.questId
@@ -709,11 +711,12 @@ function ns.SyncStop(stop, row, inLog)
     end
     if stop.kind == "turnin" then
         stop.awaitAccept = nil
-        if present or stop.followup then return false end
+        if present or stop.followup or stop.planned then return false end
         return true
     end
     if not present then
-        if stop.followup then return false end
+        -- A quest picked before it is in the log keeps its objectives. followup does the same for a handoff.
+        if stop.followup or stop.planned then return false end
         return true
     end
     if row.complete then return true end
