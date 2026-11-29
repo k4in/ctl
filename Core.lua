@@ -464,6 +464,17 @@ function ns.ReadLog()
     return readLog()
 end
 
+-- Headers are not quests. The second return is the count the log limit uses.
+function ns.QuestLogCount(rows)
+    local counted = type(rows) == "table" and #rows or 0
+    if type(C_QuestLog) == "table" and type(C_QuestLog.GetNumQuestLogEntries) == "function" then
+        local ok, _, quests = pcall(C_QuestLog.GetNumQuestLogEntries)
+        if ok and type(ns.Plain) == "function" then quests = ns.Plain(quests) end
+        if type(quests) == "number" and quests > counted then counted = quests end
+    end
+    return counted
+end
+
 local function pruneSaved(rows)
     if type(rows) ~= "table" then return end
     local live = {}
@@ -1040,6 +1051,11 @@ function ns.Refresh(reasons)
         local plan = ns.BuildPlan(rows, player)
         if reasons.plan and type(origin) == "table" and origin.key and ns.PromoteStep then
             ns.PromoteStep(plan.steps, origin.key)
+            -- A pin pulls one step forward. Fit again so that pull cannot fill the log.
+            if ns.FitQuestLog then
+                plan.steps = ns.FitQuestLog(plan.steps)
+                if ns.NoteQuestLog then ns.NoteQuestLog(plan) end
+            end
         end
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end

@@ -140,7 +140,137 @@ function ns.ApplySkips(ordered)
         stop.parked = nil
         result[#result + 1] = stop
     end
+    return ns.FitQuestLog(result)
+end
+
+-- An accept enters the Blizzard log. A turn-in leaves it. Travel order stays,
+-- except an accept moves back until a turn-in has made room. A quest that can
+-- never fit is left out of the route. Skipped and side steps stay behind the
+-- yellow route; an accept that needs one of them waits there too.
+function ns.FitQuestLog(steps, occupied, inLog)
+    if type(steps) ~= "table" then return steps end
+    if occupied == nil then occupied = ns.planLogCount or 0 end
+    if inLog == nil then inLog = ns.planLogIds end
+    if type(inLog) ~= "table" then inLog = {} end
+    local limit = ns.QUEST_LOG_LIMIT or 40
+    local objectives, turnin, accept = {}, {}, {}
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" then
+            local id = stop.questId
+            if stop.kind == "objective" then
+                local list = objectives[id]
+                if not list then
+                    list = {}
+                    objectives[id] = list
+                end
+                list[#list + 1] = stop
+            elseif stop.kind == "accept" then
+                accept[id] = stop
+            elseif stop.kind == "turnin" then
+                turnin[id] = stop
+            end
+        end
+    end
+    local taken, accepted, released = {}, {}, {}
+    local result = {}
+    local function ready(stop)
+        if stop.kind == "turnin" then
+            for _, obj in ipairs(objectives[stop.questId] or {}) do
+                if not taken[obj] then return false end
+            end
+        end
+        if stop.afterAccept then
+            local prior = accept[stop.afterAccept]
+            if prior and prior ~= stop and not taken[prior] then return false end
+        end
+        if stop.afterTurnin then
+            local prior = turnin[stop.afterTurnin]
+            if prior and prior ~= stop and not taken[prior] then return false end
+            if not prior then
+                for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do
+                    if not taken[obj] then return false end
+                end
+            end
+        end
+        if stop.kind == "accept" and not inLog[stop.questId] and not accepted[stop.questId] then
+            if occupied >= limit then return false end
+        end
+        return true
+    end
+    local function active(stop)
+        return not stop.parked and not stop.aside
+    end
+    local guard = 0
+    local pending = #steps
+    local behind = false
+    while pending > 0 and guard <= #steps * #steps do
+        guard = guard + 1
+        local picked
+        for _, stop in ipairs(steps) do
+            if type(stop) == "table" and not taken[stop] and active(stop) and ready(stop) then
+                picked = stop
+                break
+            end
+        end
+        if not picked then
+            for _, stop in ipairs(steps) do
+                if type(stop) == "table" and not taken[stop] and not active(stop) and ready(stop) then
+                    picked = stop
+                    break
+                end
+            end
+        end
+        if not picked then break end
+        taken[picked] = true
+        pending = pending - 1
+        result[#result + 1] = picked
+        local id = picked.questId
+        if picked.kind == "accept" and not inLog[id] and not accepted[id] then
+            accepted[id] = true
+            occupied = occupied + 1
+        elseif picked.kind == "turnin" and not released[id] and (inLog[id] or accepted[id]) then
+            released[id] = true
+            occupied = occupied - 1
+            if occupied < 0 then occupied = 0 end
+        end
+        if picked.parked or picked.aside then
+            behind = true
+        elseif behind then
+            picked.parked = true
+        end
+    end
+    local held = {}
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and not taken[stop] and type(stop.questId) == "number" then
+            held[stop.questId] = true
+        end
+    end
+    local count = 0
+    for _ in pairs(held) do count = count + 1 end
+    ns.questLogHeld = count
     return result
+end
+
+function ns.NoteQuestLog(plan)
+    if type(plan) ~= "table" then return end
+    local text = plan.warning
+    if type(text) == "string" then
+        text = text:gsub("%s*Quest log: %d+ quests? stays? out of the route until you turn some in%.", "")
+        if text == "" then text = nil end
+    else
+        text = nil
+    end
+    local held = ns.questLogHeld or 0
+    local note
+    if held > 0 then
+        local noun = held == 1 and "quest stays" or "quests stay"
+        note = string.format("Quest log: %d %s out of the route until you turn some in.", held, noun)
+    end
+    if note and text then
+        plan.warning = text .. " " .. note
+    else
+        plan.warning = note or text
+    end
 end
 
 function ns.OpenIndex(steps)
@@ -246,6 +376,8 @@ end
 
 local EXACT_LIMIT = 8
 local IMPROVE_LIMIT = 40
+-- Blizzard refuses another quest once the log already holds this many.
+ns.QUEST_LOG_LIMIT = 40
 -- Above this, a full distance matrix no longer fits the search budget.
 local NEIGHBOR_CUTOFF = 32
 local FAR_ZONE = 1000000
@@ -1363,6 +1495,8 @@ function ns.BuildPlan(rows, player)
 
     local inLog = {}
     for _, row in ipairs(rows) do inLog[row.id] = true end
+    ns.planLogIds = inLog
+    ns.planLogCount = ns.QuestLogCount and ns.QuestLogCount(rows) or #rows
 
     local view = ns.QuestView(rows)
     local viewById = {}
@@ -1577,11 +1711,13 @@ function ns.BuildPlan(rows, player)
     end
 
     local ordered = ns.ApplySkips(ns.OrderStops(stops, objCount, player))
-    return {
+    local plan = {
         quests = ns.WithPendingQuests(view, rows, ordered),
         steps = ordered,
         warning = warning,
     }
+    ns.NoteQuestLog(plan)
+    return plan
 end
 
 local function travelPoint(spot)
@@ -1622,6 +1758,7 @@ function ns.ApplyTour(plan, ordered, epoch)
         if not seen[stop] then nextSteps[#nextSteps + 1] = stop end
     end
     plan.steps = ns.ApplySkips(nextSteps)
+    ns.NoteQuestLog(plan)
     ns.windowStart = ns.OpenIndex(plan.steps)
     ns.tourPending = false
     ns.travelReady = true
