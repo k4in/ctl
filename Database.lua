@@ -618,20 +618,52 @@ function ns.AverageDropRate(itemId)
     return sum / count
 end
 
+-- One seller always stays. Two sellers keep the side that can buy from them.
+local function vendorsForPlayer(ids)
+    if type(ids) ~= "table" or ids[1] == nil or #ids > 2 then return nil end
+    if #ids == 1 then return ids end
+    local side
+    if type(UnitFactionGroup) == "function" then
+        local ok, faction = pcall(UnitFactionGroup, "player")
+        if ok and type(ns.Plain) == "function" then faction = ns.Plain(faction) end
+        if faction == "Alliance" then side = "A"
+        elseif faction == "Horde" then side = "H" end
+    end
+    if not side or type(NpcDB) ~= "table" or type(NpcDB.friendlyToFaction) ~= "function" then
+        return ids
+    end
+    local kept = {}
+    for _, id in ipairs(ids) do
+        local ok, value = pcall(NpcDB.friendlyToFaction, id)
+        if ok and (value == "AH" or value == side) then
+            kept[#kept + 1] = id
+        end
+    end
+    if kept[1] == nil then return ids end
+    return kept
+end
+
 -- The collect step stays the item. Every camp of drop mobs and every camp of
 -- pickup objects is a candidate. Chests are listed first, so a tie still
--- prefers the object over a mob.
+-- prefers the object over a mob. A purchase with no drop uses at most two
+-- vendors, so a reagent sold all over the world does not grow the route search.
 local function itemPoint(itemId, player, preferArea)
     if type(itemId) ~= "number" or itemId == 0 then return nil end
     local places = {}
-    local function add(db, field)
-        local camps = ns.CampPlaces(spawnPoints(db, idList(field, itemId), 64, 500), player, preferArea)
+    local function add(db, ids)
+        if not ids then return end
+        local camps = ns.CampPlaces(spawnPoints(db, ids, 64, 500), player, preferArea)
         if camps then
             for _, place in ipairs(camps) do places[#places + 1] = place end
         end
     end
-    add(ObjectDB, "objectDrops")
-    add(NpcDB, "npcDrops")
+    local objects = idList("objectDrops", itemId)
+    local npcs = idList("npcDrops", itemId)
+    add(ObjectDB, objects)
+    add(NpcDB, npcs)
+    if not objects and not npcs then
+        add(NpcDB, vendorsForPlayer(idList("vendors", itemId)))
+    end
     return withPlaces(places, player, preferArea)
 end
 
