@@ -51,12 +51,27 @@ local function nextOf(questId)
     return nil, false
 end
 
+-- Walk the classic links, then show the copy this character can accept.
+local function presentId(classicId, parentId, queryId, sourceId)
+    if classicId == sourceId and queryId ~= sourceId then return queryId end
+    if type(ns.LiveChainId) == "function" then
+        local live = ns.LiveChainId(classicId, parentId)
+        if type(live) == "number" and live > 0 then return live end
+    end
+    return classicId
+end
+
 function ns.ChainInfo(questId)
     if not ns.QuestExists(questId) then return nil end
+    local source = questId
+    if type(ns.ChainSourceId) == "function" then
+        local linked = ns.ChainSourceId(questId)
+        if type(linked) == "number" and linked > 0 then source = linked end
+    end
 
-    local seen = { [questId] = true }
+    local seen = { [source] = true }
     local back, branched = {}, false
-    local cursor = questId
+    local cursor = source
     for _ = 1, 40 do
         local previous, branch = previousOf(cursor)
         if branch then branched = true end
@@ -67,7 +82,7 @@ function ns.ChainInfo(questId)
     end
 
     local forward = {}
-    cursor = questId
+    cursor = source
     for _ = 1, 40 do
         local nextId, branch = nextOf(cursor)
         if branch then branched = true end
@@ -77,17 +92,23 @@ function ns.ChainInfo(questId)
         cursor = nextId
     end
 
-    local total = #back + 1 + #forward
-    if total < 2 then return nil end
-    local ids = {}
-    for _, id in ipairs(back) do ids[#ids + 1] = id end
-    ids[#ids + 1] = questId
-    for _, id in ipairs(forward) do ids[#ids + 1] = id end
+    local classic = {}
+    for _, id in ipairs(back) do classic[#classic + 1] = id end
+    classic[#classic + 1] = source
+    for _, id in ipairs(forward) do classic[#classic + 1] = id end
+    if #classic < 2 then return nil end
+
+    local ids, parent = {}, nil
+    for _, id in ipairs(classic) do
+        ids[#ids + 1] = presentId(id, parent, questId, source)
+        parent = id
+    end
+    local index = #back + 1
     return {
-        index = #back + 1,
-        total = total,
+        index = index,
+        total = #ids,
         branched = branched,
-        nextId = forward[1],
+        nextId = ids[index + 1],
         ids = ids,
     }
 end
@@ -301,6 +322,24 @@ end
 function ns.FollowupBriefs(questId)
     local briefs = {}
     if type(questId) ~= "number" or not ns.QuestExists(questId) then return briefs end
+    local chain = ns.ChainInfo(questId)
+    if type(chain) == "table" and type(chain.ids) == "table" and type(chain.index) == "number" then
+        for index = chain.index + 1, #chain.ids do
+            if #briefs >= 6 then break end
+            local id = chain.ids[index]
+            local zone = "No zone"
+            if ns.ObjectiveZoneLabel then
+                local label = ns.ObjectiveZoneLabel(id)
+                if type(label) == "string" and label ~= "" then zone = label end
+            end
+            briefs[#briefs + 1] = {
+                id = id,
+                name = ns.QuestName(id) or ("Quest " .. id),
+                zone = zone,
+            }
+        end
+        if #briefs > 0 or not chain.branched then return briefs end
+    end
     local seen = { [questId] = true }
 
     local function push(id)

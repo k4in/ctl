@@ -1129,8 +1129,14 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if ns.PlaceMinimap then ns.PlaceMinimap() end
     elseif event == "PLAYER_LOGIN" then
         ns.OpenDatabase()
-        if ns.StartCatalog then ns.StartCatalog() end
         ns.RestoreGuide()
+        if ns.StartQuestCopies then
+            ns.StartQuestCopies(function()
+                if ns.StartCatalog then ns.StartCatalog() end
+            end)
+        elseif ns.StartCatalog then
+            ns.StartCatalog()
+        end
         ns.RequestRefresh("login")
     elseif event == "PLAYER_LEAVING_WORLD" then
         ns.worldHidden = true

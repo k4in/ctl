@@ -676,6 +676,13 @@ function ns.StartCatalog()
         ns.catalogFailed = true
         return
     end
+    -- Class copies are filtered only after the item index exists.
+    if ns.QuestCopiesReady and not ns.QuestCopiesReady() then
+        if ns.StartQuestCopies then
+            ns.StartQuestCopies(ns.StartCatalog)
+            return
+        end
+    end
     local ok, source = pcall(QuestDB.GetAllIds)
     if not ok or type(source) ~= "table" then
         ns.catalogFailed = true

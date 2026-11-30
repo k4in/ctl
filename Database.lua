@@ -289,6 +289,11 @@ function ns.PlayerLocation()
     return location
 end
 
+-- Forever copied some class quests onto new ids and left the class and the
+-- chain link on the old id. Filled once, then quest checks use it.
+local copyMeta, copyGroups
+local copiesReady = false
+
 -- The parent zone of a subzone, walked at most six steps. Nil when this area is already the zone.
 function ns.ZoneGroup(areaId)
     if type(areaId) ~= "number" or areaId <= 0 then return nil end
@@ -307,7 +312,18 @@ end
 function ns.PlayerCanTake(questId)
     if not ns.QuestExists(questId) then return false end
 
-    local classMask = ns.QuestCall(questId, "requiredClasses")
+    local classMask
+    local indexed = copiesReady and copyMeta and copyMeta[questId]
+    if indexed then
+        -- A copied quest has no class of its own. The matching items carry one.
+        if type(indexed.class) == "number" and indexed.class ~= 0 then
+            classMask = indexed.class
+        else
+            classMask = indexed.inherited
+        end
+    else
+        classMask = ns.QuestCall(questId, "requiredClasses")
+    end
     if type(classMask) == "number" and classMask ~= 0 and LibQuestieDB.Enum and LibQuestieDB.Enum.classKeys then
         local _, classFile = UnitClass("player")
         local classBit = classFile and LibQuestieDB.Enum.classKeys[classFile]
@@ -323,6 +339,303 @@ function ns.PlayerCanTake(questId)
     end
 
     return true
+end
+
+local COPY_BUDGET = 80
+local copyCallbacks, copyDriver
+
+local function singleClass(mask)
+    return type(mask) == "number" and mask > 0 and ns.Band(mask, mask - 1) == 0
+end
+
+local function npcList(questId, field)
+    local value = ns.QuestCall(questId, field)
+    local raw = type(value) == "table" and value[1] or nil
+    local list = {}
+    if type(raw) ~= "table" then return list end
+    for _, npcId in ipairs(raw) do
+        if type(npcId) == "number" and npcId > 0 then list[#list + 1] = npcId end
+    end
+    return list
+end
+
+local function hasChainLink(questId)
+    if ns.QuestNumber(questId, "nextQuestInChain") then return true end
+    if ns.QuestNumber(questId, "parentQuest") then return true end
+    local pre = ns.QuestList(questId, "preQuestSingle")
+    return type(pre) == "table" and type(pre[1]) == "number" and pre[1] ~= 0
+end
+
+local function itemSignature(questId)
+    local objectives = ns.QuestCall(questId, "objectives")
+    local items = type(objectives) == "table" and objectives[3] or nil
+    if type(items) ~= "table" then return nil end
+    local ids = {}
+    for _, entry in ipairs(items) do
+        local itemId = type(entry) == "table" and entry[1] or nil
+        if type(itemId) == "number" and itemId > 0 then ids[#ids + 1] = itemId end
+    end
+    if #ids == 0 then return nil end
+    table.sort(ids)
+    local parts = {}
+    for index, itemId in ipairs(ids) do parts[index] = tostring(itemId) end
+    return table.concat(parts, ",")
+end
+
+local function sharesNpc(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then return false end
+    for _, a in ipairs(left) do
+        for _, b in ipairs(right) do
+            if a == b then return true end
+        end
+    end
+    return false
+end
+
+local function allQuestIds()
+    if type(QuestDB) ~= "table" or type(QuestDB.GetAllIds) ~= "function" then return nil end
+    local ok, source = pcall(QuestDB.GetAllIds)
+    if not ok or type(source) ~= "table" then return nil end
+    local list = {}
+    if #source > 0 then
+        for index = 1, #source do
+            local id = source[index]
+            if type(id) == "number" and id > 0 then list[#list + 1] = id end
+        end
+    end
+    if #list == 0 then
+        for id in pairs(source) do
+            if type(id) == "number" and id > 0 then list[#list + 1] = id end
+        end
+        table.sort(list)
+    end
+    return list
+end
+
+local copyNames, copyWork, copyCursor, copyPhase
+
+local function readCopyMeta(questId)
+    local name = ns.QuestName(questId)
+    if type(name) ~= "string" or name == "" then name = nil end
+    local classMask = ns.QuestCall(questId, "requiredClasses")
+    if type(classMask) ~= "number" or classMask == 0 then classMask = nil end
+    copyMeta[questId] = {
+        name = name,
+        class = classMask,
+        link = hasChainLink(questId),
+        starters = npcList(questId, "startedBy"),
+        finishers = npcList(questId, "finishedBy"),
+    }
+    if not name then return end
+    local bucket = copyNames[name]
+    if not bucket then
+        bucket = {}
+        copyNames[name] = bucket
+    end
+    bucket[#bucket + 1] = questId
+end
+
+local function readCopyItems(questId)
+    local row = copyMeta[questId]
+    if not row or not row.name then return end
+    local items = itemSignature(questId)
+    if not items then return end
+    local sig = row.name .. "\0" .. items
+    row.sig = sig
+    local group = copyGroups[sig]
+    if not group then
+        group = {}
+        copyGroups[sig] = group
+    end
+    group[#group + 1] = questId
+end
+
+local function inheritCopyClasses()
+    for _, group in pairs(copyGroups) do
+        local mask, agree = nil, true
+        for _, id in ipairs(group) do
+            local classMask = copyMeta[id].class
+            if singleClass(classMask) then
+                if not mask then
+                    mask = classMask
+                elseif mask ~= classMask then
+                    agree = false
+                    break
+                end
+            end
+        end
+        -- One class on the whole item set. A mask of several classes is left alone.
+        if agree and singleClass(mask) then
+            for _, id in ipairs(group) do
+                local row = copyMeta[id]
+                if row.class == nil then row.inherited = mask end
+            end
+        end
+    end
+end
+
+local function logHasQuest(questId)
+    local live = ns.liveQuestIds
+    if type(live) == "table" then return live[questId] == true end
+    local plan = ns.planLogIds
+    if type(plan) == "table" then return plan[questId] == true end
+    return false
+end
+
+-- The classic id the chain walker should follow. A live copy has no link.
+function ns.ChainSourceId(questId)
+    if not copiesReady or type(questId) ~= "number" then return questId end
+    local row = copyMeta[questId]
+    if not row or row.link or not row.sig then return questId end
+    local group = copyGroups[row.sig]
+    if not group then return questId end
+    local found
+    for _, id in ipairs(group) do
+        local other = copyMeta[id]
+        if id ~= questId and other and other.link and ns.PlayerCanTake(id) then
+            if found then return questId end
+            found = id
+        end
+    end
+    return found or questId
+end
+
+-- The id the player can actually accept. The chain link stays on the classic id.
+function ns.LiveChainId(classicId, parentId)
+    if not copiesReady or type(classicId) ~= "number" then return classicId end
+    local row = copyMeta[classicId]
+    if not row or not row.link or not row.sig then return classicId end
+    local group = copyGroups[row.sig]
+    if not group then return classicId end
+    if logHasQuest(classicId) then return classicId end
+
+    local parent = type(parentId) == "number" and copyMeta[parentId] or nil
+    local logged, loggedCount = nil, 0
+    local giverPick, giverCount = nil, 0
+    for _, id in ipairs(group) do
+        if id ~= classicId then
+            -- The log id is the quest the character accepted, even if the
+            -- class filter would not have offered that copy.
+            if logHasQuest(id) then
+                loggedCount = loggedCount + 1
+                logged = id
+            elseif ns.PlayerCanTake(id) then
+                local other = copyMeta[id]
+                local fromParent = parent and sharesNpc(other.starters, parent.finishers)
+                local sameGiver = sharesNpc(other.starters, row.starters)
+                if fromParent and not sameGiver then
+                    giverCount = giverCount + 1
+                    giverPick = id
+                end
+            end
+        end
+    end
+    if loggedCount == 1 then return logged end
+    if loggedCount > 1 or not singleClass(row.class) then return classicId end
+    if giverCount == 1 then return giverPick end
+    return classicId
+end
+
+function ns.QuestCopiesReady()
+    return copiesReady
+end
+
+local function fireCopyCallbacks()
+    local pending = copyCallbacks or {}
+    copyCallbacks = {}
+    local hadPlan = ns.lastPlan ~= nil
+    for _, fn in ipairs(pending) do
+        pcall(fn)
+    end
+    if hadPlan and type(ns.RequestRefresh) == "function" then
+        ns.RequestRefresh("plan")
+    end
+end
+
+local function finishCopyIndex()
+    inheritCopyClasses()
+    copiesReady = true
+    copyDriver = nil
+    copyWork = nil
+    fireCopyCallbacks()
+end
+
+-- Reads every quest once. Same-name quests then compare required items.
+function ns.RebuildQuestCopies()
+    if copyDriver then
+        copyDriver:SetScript("OnUpdate", nil)
+        copyDriver = nil
+    end
+    copyMeta, copyGroups, copyNames = {}, {}, {}
+    local ids = allQuestIds()
+    if not ids then
+        copiesReady = true
+        return false
+    end
+    for _, id in ipairs(ids) do readCopyMeta(id) end
+    for _, bucket in pairs(copyNames) do
+        if #bucket > 1 then
+            for _, id in ipairs(bucket) do readCopyItems(id) end
+        end
+    end
+    inheritCopyClasses()
+    copiesReady = true
+    copyWork = nil
+    return true
+end
+
+function ns.StartQuestCopies(onDone)
+    if copiesReady then
+        if type(onDone) == "function" then onDone() end
+        return
+    end
+    if type(onDone) == "function" then
+        copyCallbacks = copyCallbacks or {}
+        copyCallbacks[#copyCallbacks + 1] = onDone
+    end
+    if copyDriver then return end
+    if type(CreateFrame) ~= "function" then
+        ns.RebuildQuestCopies()
+        fireCopyCallbacks()
+        return
+    end
+    copyMeta, copyGroups, copyNames = {}, {}, {}
+    copyWork = allQuestIds()
+    if not copyWork then
+        copiesReady = true
+        fireCopyCallbacks()
+        return
+    end
+    copyCursor, copyPhase = 1, "meta"
+    copyDriver = CreateFrame("Frame")
+    copyDriver:SetScript("OnUpdate", function(self)
+        local budget = COPY_BUDGET
+        while budget > 0 do
+            if copyPhase == "meta" then
+                if copyCursor > #copyWork then
+                    local work = {}
+                    for _, bucket in pairs(copyNames) do
+                        if #bucket > 1 then
+                            for _, id in ipairs(bucket) do work[#work + 1] = id end
+                        end
+                    end
+                    copyWork, copyCursor, copyPhase = work, 1, "items"
+                else
+                    readCopyMeta(copyWork[copyCursor])
+                    copyCursor = copyCursor + 1
+                    budget = budget - 1
+                end
+            elseif copyCursor > #copyWork then
+                self:SetScript("OnUpdate", nil)
+                finishCopyIndex()
+                return
+            else
+                readCopyItems(copyWork[copyCursor])
+                copyCursor = copyCursor + 1
+                budget = budget - 1
+            end
+        end
+    end)
 end
 
 local function entityName(db, id)
