@@ -2,6 +2,14 @@ local addonName, ns = ...
 
 ns.addonName = addonName
 ns.TITLE = "Clear the Log"
+
+-- One or two letters match almost everything, so the lists stay unfiltered.
+function ns.SearchText(text)
+    if type(text) ~= "string" then return "" end
+    text = text:match("^%s*(.-)%s*$") or ""
+    if #text < 3 then return "" end
+    return text
+end
 ns.ROUTE_STEPS = 5
 
 -- Mainline hands addons opaque secret values. Comparing or storing them as
@@ -1201,7 +1209,7 @@ SlashCmdList.CLEARTHELOG = function(message)
     end
     local argument = (message or ""):match("^%s*(.-)%s*$")
     argument = argument and argument:lower() or ""
-    if argument == "route" or argument == "guide" then
+    if argument == "" or argument == "route" or argument == "guide" then
         if ns.ToggleGuide then ns.ToggleGuide() end
         return
     end
@@ -1217,9 +1225,9 @@ SlashCmdList.CLEARTHELOG = function(message)
         ns.RequestRefresh("manual")
         return
     end
-    if argument == "" or argument == "options" or argument == "optionen" then
+    if argument == "options" or argument == "optionen" then
         if ns.ToggleOptions then ns.ToggleOptions() end
         return
     end
-    ns.Say("Commands: /ctl, /ctl route, /ctl reset")
+    ns.Say("Commands: /ctl, /ctl options, /ctl reset")
 end

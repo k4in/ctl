@@ -225,7 +225,12 @@ local options = chrome("ClearTheLogOptions", 480, 360, "posOptions", -260, 40, n
     minW = 440, minH = 340, sizeKey = "sizeOptions",
 })
 options.title:SetText(ns.TITLE)
-options.subtitle:SetText("/ctl")
+local addonVersion = ""
+if type(GetAddOnMetadata) == "function" then
+    local value = GetAddOnMetadata("ClearTheLog", "Version")
+    if type(value) == "string" then addonVersion = value end
+end
+options.subtitle:SetText(addonVersion ~= "" and ("Version " .. addonVersion) or "")
 ns.options = options
 
 section(options, "Navigation", -46)
@@ -286,7 +291,7 @@ local guideButton = CreateFrame("Button", nil, options, "UIPanelButtonTemplate")
 guideButton:SetSize(170, 24)
 guideButton:SetPoint("BOTTOMLEFT", 24, 18)
 guideButton:SetText("Show guide")
-bindTip(guideButton, "Guide", "Opens or closes the route window. Same command: /ctl route.")
+bindTip(guideButton, "Guide", "Opens or closes the route window. Same command: /ctl.")
 
 local function paintGuideButton()
     local shown = ns.guide and ns.guide:IsShown()
@@ -326,7 +331,7 @@ local guide = chrome("ClearTheLogGuide", 440, 580, "pos", 180, 0, 220, {
     minW = 380, minH = 320, sizeKey = "sizeGuide", escape = false,
 })
 guide.title:SetText("Guide")
-guide.subtitle:SetText("/ctl route")
+guide.subtitle:SetText("/ctl")
 ns.guide = guide
 
 local function redIconButton(parent, texture, fallback)
@@ -355,7 +360,7 @@ optionsButton:SetPoint("RIGHT", questsButton, "LEFT", -6, 0)
 optionsButton:SetScript("OnClick", function()
     if ns.ToggleOptions then ns.ToggleOptions() end
 end)
-bindTip(optionsButton, "Options", "Opens the options. Same command: /ctl.")
+bindTip(optionsButton, "Options", "Opens the options. Same command: /ctl options.")
 
 local refreshButton = redIconButton(guide, "Interface\\Buttons\\UI-RefreshButton")
 refreshButton:SetPoint("RIGHT", optionsButton, "LEFT", -6, 0)
@@ -1400,7 +1405,9 @@ logSearch:SetScript("OnEditFocusLost", function()
     logSearchHint:SetShown(logSearch:GetText() == "")
 end)
 logSearch:SetScript("OnTextChanged", function(self)
-    logQuery = self:GetText() or ""
+    local nextQuery = ns.SearchText(self:GetText())
+    if nextQuery == logQuery then return end
+    logQuery = nextQuery
     if ns.RenderQuests then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
 end)
 

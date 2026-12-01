@@ -51,7 +51,7 @@ end
 -- Digits match a quest id exactly. Other text matches a name or the zone.
 function ns.CatalogMatch(query, names, ids, zoneName)
     if type(query) ~= "string" then return true end
-    query = query:match("^%s*(.-)%s*$") or ""
+    query = type(ns.SearchText) == "function" and ns.SearchText(query) or (query:match("^%s*(.-)%s*$") or "")
     if query == "" then return true end
     local folded = query:lower()
     if type(zoneName) == "string" and zoneName:lower():find(folded, 1, true) then return true end

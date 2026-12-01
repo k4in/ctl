@@ -65,7 +65,9 @@ search:SetFontObject("GameFontHighlightSmall")
 search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 search:SetScript("OnTextChanged", function(self)
-    query = self:GetText() or ""
+    local nextQuery = ns.SearchText(self:GetText())
+    if nextQuery == query then return end
+    query = nextQuery
     ns.catalogQuery = query
     if ns.RenderCatalog then ns.RenderCatalog() end
 end)
