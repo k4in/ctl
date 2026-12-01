@@ -596,6 +596,12 @@ local function paintSkipIcon(button, undo)
     button:SetDisabledTexture(base .. "-Disabled")
 end
 
+local function paintAsideIcon(button)
+    local base = "Interface\\ChatFrame\\UI-ChatIcon-Maximize"
+    button:SetNormalTexture(base .. "-Up")
+    button:SetPushedTexture(base .. "-Down")
+end
+
 local function hideDetails(row)
     if row.header then row.header:Hide() end
     if row.details then
@@ -993,12 +999,7 @@ currentCard.aside:SetSize(22, 22)
 currentCard.aside:SetPoint("RIGHT", currentCard.action, "LEFT", -4, 0)
 currentCard.aside:RegisterForClicks("LeftButtonUp")
 currentCard.aside:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
-currentCard.aside:SetNormalTexture("Interface\\Minimap\\Tracking\\TrivialQuests")
-currentCard.aside:SetPushedTexture("Interface\\Minimap\\Tracking\\TrivialQuests")
-do
-    local icon = currentCard.aside:GetNormalTexture()
-    if icon then icon:SetVertexColor(0.45, 0.72, 1) end
-end
+paintAsideIcon(currentCard.aside)
 currentCard.aside:SetScript("OnClick", function()
     if silent or not currentCard.index or not currentCard.stop then return end
     if ns.SetAside then ns.SetAside(currentCard.index) end
