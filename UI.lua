@@ -1379,8 +1379,6 @@ local logQuery = ""
 local utilityQuery = ""
 local planTabButtons = {}
 local routeOpen = {}
-local utilityOpen = {}
-local customGroupsOpen = { Capitals = true }
 local customAreaId
 local customEditId
 
@@ -1445,17 +1443,47 @@ local utilityHint = utilityPage:CreateFontString(nil, "ARTWORK", "GameFontDisabl
 utilityHint:SetPoint("TOPLEFT", 8, -28)
 utilityHint:SetPoint("RIGHT", utilityPage, "RIGHT", -8, 0)
 utilityHint:SetJustifyH("LEFT")
-utilityHint:SetText("Talking to them removes the stop. Reaching the pin does the same.")
-local utilityScroll = scroller(utilityPage, "ClearTheLogUtilityScroll", 0, -46, -18, 0)
+utilityHint:SetText("The stop leaves the guide when you talk to them or reach the pin.")
+local auctionRow = CreateFrame("Frame", nil, utilityPage)
+auctionRow:SetHeight(22)
+auctionRow:SetPoint("TOPLEFT", 8, -48)
+auctionRow:SetPoint("RIGHT", utilityPage, "RIGHT", -8, 0)
+local auctionButton = CreateFrame("Button", nil, auctionRow, "UIPanelButtonTemplate")
+auctionButton:SetSize(140, 22)
+auctionButton:SetPoint("LEFT", 0, 0)
+auctionButton:SetText("Auction House")
+local auctionStatus = auctionRow:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+auctionStatus:SetPoint("LEFT", auctionButton, "RIGHT", 10, 0)
+auctionStatus:SetPoint("RIGHT", auctionRow, "RIGHT", 0, 0)
+auctionStatus:SetJustifyH("LEFT")
+clip(auctionStatus)
+auctionRow:EnableMouse(true)
+if auctionButton.SetMotionScriptsWhileDisabled then auctionButton:SetMotionScriptsWhileDisabled(true) end
+local auctionTip = "Uses the capital house with the smallest detour. The city is chosen again whenever the route is rebuilt. The stop leaves the guide when you open that house or reach the pin, and you can add it again afterwards."
+bindTip(auctionRow, "Auction House", auctionTip)
+bindTip(auctionButton, "Auction House", auctionTip)
+auctionButton:SetScript("OnClick", function()
+    if ns.UtilitySelected and ns.UtilitySelected("auction") then return end
+    if ns.SetUtility then ns.SetUtility("auction", true) end
+end)
+local utilityScroll = scroller(utilityPage, "ClearTheLogUtilityScroll", 0, -76, -18, 0)
 
-local customZoneLabel = customPage:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-customZoneLabel:SetPoint("TOPLEFT", 8, -2)
-customZoneLabel:SetPoint("RIGHT", customPage, "RIGHT", -80, 0)
-customZoneLabel:SetJustifyH("LEFT")
-customZoneLabel:SetText("Pick a zone.")
+local customZoneSelect = CreateFrame("Button", nil, customPage, "UIPanelButtonTemplate")
+customZoneSelect.plain = true
+pcall(function()
+    local made = CreateFrame("DropdownButton", nil, customPage, "WowStyle1DropdownTemplate")
+    if made and type(made.SetupMenu) == "function" then
+        local plain = customZoneSelect
+        customZoneSelect = made
+        plain:Hide()
+    end
+end)
+customZoneSelect:SetHeight(26)
+customZoneSelect:SetPoint("TOPLEFT", 8, -2)
+customZoneSelect:SetWidth(280)
 local customX = CreateFrame("EditBox", nil, customPage, "InputBoxTemplate")
 customX:SetSize(52, 20)
-customX:SetPoint("TOPLEFT", 32, -24)
+customX:SetPoint("TOPLEFT", 32, -36)
 customX:SetAutoFocus(false)
 customX:SetNumeric(false)
 customX:SetMaxLetters(8)
@@ -1476,7 +1504,7 @@ yCaption:SetPoint("RIGHT", customY, "LEFT", -4, 0)
 yCaption:SetText("Y")
 local customAdd = CreateFrame("Button", nil, customPage, "UIPanelButtonTemplate")
 customAdd:SetSize(64, 22)
-customAdd:SetPoint("TOPRIGHT", -8, -24)
+customAdd:SetPoint("TOPRIGHT", -8, -36)
 customAdd:SetText("Add")
 local customDesc = CreateFrame("EditBox", nil, customPage, "InputBoxTemplate")
 customDesc:SetHeight(20)
@@ -1501,11 +1529,11 @@ customCancel:SetPoint("TOPRIGHT", -8, 0)
 customCancel:SetText("Cancel")
 customCancel:Hide()
 local customStatus = customPage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-customStatus:SetPoint("TOPLEFT", 8, -48)
+customStatus:SetPoint("TOPLEFT", 8, -60)
 customStatus:SetPoint("RIGHT", customPage, "RIGHT", -8, 0)
 customStatus:SetJustifyH("LEFT")
 customStatus:SetText("")
-local customScroll = scroller(customPage, "ClearTheLogCustomScroll", 0, -66, -18, 0)
+local customScroll = scroller(customPage, "ClearTheLogCustomScroll", 0, -80, -18, 0)
 
 local logSearch = CreateFrame("EditBox", nil, quests, "InputBoxTemplate")
 logSearch:SetHeight(20)
@@ -1610,11 +1638,11 @@ local function selectedZoneText()
 end
 
 local function paintCustomForm()
-    customZoneLabel:SetText(selectedZoneText())
-    if customAreaId or customEditId then
-        customZoneLabel:SetTextColor(1, 0.82, 0)
-    else
-        customZoneLabel:SetTextColor(0.5, 0.5, 0.5)
+    local text = selectedZoneText()
+    if customZoneSelect.OverrideText then
+        customZoneSelect:OverrideText(text)
+    elseif customZoneSelect.SetText then
+        customZoneSelect:SetText(text)
     end
     customAdd:SetText(customEditId and "Save" or "Add")
     customCancel:SetShown(customEditId ~= nil)
@@ -2246,16 +2274,12 @@ routeEmpty:SetPoint("TOPLEFT", routeScroll.child, "TOPLEFT", 4, 0)
 routeEmpty:SetJustifyH("LEFT")
 routeEmpty:Hide()
 
-local utilityHeaders = {}
-local utilityZones = {}
-local utilityChecks = {}
+local utilitySelects = {}
 local utilityEmpty = utilityScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 utilityEmpty:SetPoint("TOPLEFT", utilityScroll.child, "TOPLEFT", 4, 0)
 utilityEmpty:SetJustifyH("LEFT")
 utilityEmpty:Hide()
 
-local customGroups = {}
-local customZoneRows = {}
 local customSteps = {}
 local customLines = {}
 
@@ -2819,209 +2843,276 @@ function ns.RenderRoute(plan)
     silent = false
 end
 
-local function utilityZoneRow(parent)
-    local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(20)
-    row.expand = CreateFrame("Button", nil, row)
-    row.expand:SetSize(16, 16)
-    row.expand:SetPoint("LEFT", 0, 0)
-    paintExpand(row.expand, false)
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", row.expand, "RIGHT", 2, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.name:SetJustifyH("LEFT")
-    clip(row.name)
-    row:SetScript("OnClick", function()
-        if silent or not row.toggle then return end
-        row.toggle()
-    end)
-    row.expand:SetScript("OnClick", function()
-        if row.toggle then row.toggle() end
-    end)
-    return row
+local selectUi = {}
+
+function selectUi.scroll(description)
+    if description and type(description.SetScrollMode) == "function" then
+        description:SetScrollMode(420)
+    end
 end
 
-local function utilityCheckRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(22)
-    row.check = CreateFrame("CheckButton", nil, row)
-    row.check:SetSize(22, 22)
-    styleCheck(row.check)
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.name:SetJustifyH("LEFT")
-    clip(row.name)
-    row.check:SetScript("OnClick", function(self)
-        if silent or type(row.key) ~= "string" or not ns.SetUtility then return end
-        ns.SetUtility(row.key, self:GetChecked() and true or false)
-    end)
-    row.hit = CreateFrame("Button", nil, row)
-    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-    row.hit:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
-    row.hit:SetScript("OnClick", function()
-        if silent then return end
-        row.check:Click()
-    end)
-    local function tip(owner)
-        if type(row.tipTitle) ~= "string" or row.tipTitle == "" then return end
-        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-        GameTooltip:SetText(row.tipTitle, 1, 0.82, 0)
-        if type(row.tipBody) == "string" and row.tipBody ~= "" then
-            GameTooltip:AddLine(row.tipBody, 1, 1, 1, true)
-        end
-        GameTooltip:Show()
-    end
-    row.check:SetScript("OnEnter", function(self) tip(self) end)
-    row.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    row.hit:SetScript("OnEnter", function() tip(row.hit) end)
-    row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    return row
+function selectUi.npcLabel(npc, selected)
+    local text = string.format("%s (%s)", npc.name or "NPC", npc.zone or "No zone")
+    if selected then return "|cff8c8c8c" .. text .. "|r" end
+    return text
 end
 
-function ns.RenderUtility()
-    if not utilityPage:IsShown() then return end
-    silent = true
-    local child = utilityScroll.child
-    local y, headers, zones, checks = 0, 0, 0, 0
-    local menu = type(ns.UtilityMenu) == "function" and ns.UtilityMenu(utilityQuery) or nil
-    local searching = utilityQuery ~= ""
-    local function addHeader(text)
-        headers = takeLine(utilityHeaders, headers, child, y, 4, text, "GameFontNormal")
-        y = y + 22
+function selectUi.addNpc(parent, npc, keyPrefix, tip)
+    if type(npc) ~= "table" or type(npc.npcId) ~= "number" then return end
+    if type(parent) ~= "table" and type(parent) ~= "userdata" then return end
+    if type(parent.CreateCheckbox) ~= "function" then return end
+    local key = keyPrefix .. npc.npcId
+    local function selected()
+        return ns.UtilitySelected and ns.UtilitySelected(key) or false
     end
-    local function addZone(key, indent, title)
-        zones = zones + 1
-        local row = utilityZones[zones]
-        if not row then
-            row = utilityZoneRow(child)
-            utilityZones[zones] = row
-        end
-        local open = searching or utilityOpen[key] == true
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", child, "TOPLEFT", indent, -y)
-        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        row.name:SetText(title)
-        paintExpand(row.expand, open)
-        row.toggle = function()
-            if searching then return end
-            utilityOpen[key] = not utilityOpen[key]
-            ns.RenderUtility()
-        end
-        row:Show()
-        y = y + 20
-        return open
+    local entry = parent:CreateCheckbox(selectUi.npcLabel(npc, selected()), selected, function()
+        if selected() or not ns.SetUtility then return end
+        ns.SetUtility(key, true)
+    end)
+    if type(entry) ~= "table" and type(entry) ~= "userdata" then return end
+    if type(entry.SetEnabled) == "function" then
+        entry:SetEnabled(function() return not selected() end)
     end
-    local function addCheck(indent, key, name, tipTitle, tipBody)
-        checks = checks + 1
-        local row = utilityChecks[checks]
-        if not row then
-            row = utilityCheckRow(child)
-            utilityChecks[checks] = row
-        end
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
-        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        row.key = key
-        row.tipTitle = tipTitle
-        row.tipBody = tipBody
-        row.check:ClearAllPoints()
-        row.check:SetPoint("LEFT", indent, 0)
-        row.name:ClearAllPoints()
-        row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-        row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-        row.name:SetText(name)
-        row.check:SetChecked(ns.UtilitySelected and ns.UtilitySelected(key) or false)
-        row:Show()
-        y = y + 22
+    if type(tip) == "string" and tip ~= "" and type(entry.SetTooltip) == "function" then
+        entry:SetTooltip(function(tooltip)
+            if type(tooltip) ~= "table" and type(tooltip) ~= "userdata" then return end
+            if tooltip.SetText then tooltip:SetText(npc.name or "Visit", 1, 0.82, 0) end
+            if tooltip.AddLine then tooltip:AddLine(tip, 1, 1, 1, true) end
+        end)
     end
-    local function addGrouped(title, collapsePrefix, keyPrefix, groups, tip)
-        if type(groups) ~= "table" or #groups == 0 then return end
-        if y > 0 then y = y + 8 end
-        addHeader(title)
-        for _, group in ipairs(groups) do
-            local key = collapsePrefix .. "\031" .. (group.zone or "")
-            if addZone(key, 8, group.zone or "No zone") then
-                for _, npc in ipairs(group.npcs or {}) do
-                    if type(npc.npcId) == "number" then
-                        addCheck(36, keyPrefix .. npc.npcId, npc.name or "NPC", npc.name, tip)
-                    end
+end
+
+function selectUi.fillUtility(root, groups, keyPrefix, tip)
+    selectUi.scroll(root)
+    if type(root.CreateButton) ~= "function" then return end
+    for _, group in ipairs(groups or {}) do
+        local sub = root:CreateButton(group.name or "Zone")
+        selectUi.scroll(sub)
+        for _, npc in ipairs(group.npcs or {}) do
+            selectUi.addNpc(sub, npc, keyPrefix or "", tip)
+        end
+    end
+end
+
+function selectUi.zoneGroups()
+    if type(ns.CustomZoneGroups) ~= "function" then return {} end
+    return ns.CustomZoneGroups() or {}
+end
+
+function selectUi.fillZones(root)
+    selectUi.scroll(root)
+    if type(root) ~= "table" and type(root) ~= "userdata" then return end
+    if type(root.CreateButton) ~= "function" then return end
+    for _, group in ipairs(selectUi.zoneGroups()) do
+        local sub = root:CreateButton(group.name or "Zone")
+        selectUi.scroll(sub)
+        for _, zone in ipairs(group.zones or {}) do
+            if type(zone.areaId) == "number" then
+                local name = zone.name or "Zone"
+                if type(sub.CreateRadio) == "function" then
+                    sub:CreateRadio(name, function()
+                        return zone.areaId == customAreaId
+                    end, function()
+                        customAreaId = zone.areaId
+                        customStatus:SetText("")
+                        paintCustomForm()
+                    end)
+                elseif type(sub.CreateButton) == "function" then
+                    sub:CreateButton(name, function()
+                        customAreaId = zone.areaId
+                        customStatus:SetText("")
+                        paintCustomForm()
+                    end)
                 end
             end
         end
     end
+end
 
+function selectUi.openClassic(anchor)
+    if not (UIDropDownMenu_Initialize and UIDropDownMenu_CreateInfo and UIDropDownMenu_AddButton and ToggleDropDownMenu) then
+        return false
+    end
+    if not selectUi.classic then
+        selectUi.classic = CreateFrame("Frame", "ClearTheLogSelectMenu", UIParent, "UIDropDownMenuTemplate")
+    end
+    UIDropDownMenu_Initialize(selectUi.classic, function(_, level, menuList)
+        if level == 1 then
+            for _, group in ipairs(anchor.groups or {}) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = group.name
+                info.hasArrow = true
+                info.notCheckable = true
+                info.menuList = group
+                UIDropDownMenu_AddButton(info, level)
+            end
+            return
+        end
+        if level ~= 2 or type(menuList) ~= "table" then return end
+        if anchor.menuKind == "zone" then
+            for _, zone in ipairs(menuList.zones or {}) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = zone.name or "Zone"
+                info.checked = zone.areaId == customAreaId
+                info.func = function()
+                    customAreaId = zone.areaId
+                    customStatus:SetText("")
+                    paintCustomForm()
+                end
+                UIDropDownMenu_AddButton(info, level)
+            end
+            return
+        end
+        for _, npc in ipairs(menuList.npcs or {}) do
+            if type(npc.npcId) == "number" then
+                local key = (anchor.keyPrefix or "") .. npc.npcId
+                local on = ns.UtilitySelected and ns.UtilitySelected(key) or false
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = string.format("%s (%s)", npc.name or "NPC", npc.zone or "No zone")
+                info.checked = on and true or false
+                info.disabled = on and true or false
+                info.colorCode = on and "|cff8c8c8c" or nil
+                info.func = function()
+                    if on or not ns.SetUtility then return end
+                    ns.SetUtility(key, true)
+                end
+                UIDropDownMenu_AddButton(info, level)
+            end
+        end
+    end, "MENU")
+    ToggleDropDownMenu(1, nil, selectUi.classic, anchor, 0, 0)
+    return true
+end
+
+function selectUi.show(anchor, fill)
+    if not (MenuUtil and Menu and Menu.PopulateDescription and Menu.GetManager
+        and MenuUtil.CreateRootMenuDescription and MenuVariants and MenuVariants.GetDefaultContextMenuMixin
+        and type(CreateAnchor) == "function") then
+        return false
+    end
+    local root = MenuUtil.CreateRootMenuDescription(MenuVariants.GetDefaultContextMenuMixin())
+    Menu.PopulateDescription(fill, anchor, root)
+    Menu.GetManager():OpenMenu(anchor, root, CreateAnchor("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2))
+    return true
+end
+
+function selectUi.wire(button)
+    if button.wired then return end
+    button.wired = true
+    if type(button.SetupMenu) == "function" then
+        button:SetupMenu(function(_, root)
+            if button.fill then button.fill(root) end
+        end)
+        return
+    end
+    button:SetScript("OnClick", function(self)
+        if silent then return end
+        if self.fill then self.fill(nil) end
+        local opened = selectUi.show(self, function(root)
+            if self.fill then self.fill(root) end
+        end)
+        if not opened then selectUi.openClassic(self) end
+    end)
+end
+
+function selectUi.new(parent)
+    local button
+    pcall(function()
+        local made = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+        if made and type(made.SetupMenu) == "function" then button = made end
+    end)
+    if not button then
+        button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+        button.plain = true
+    end
+    button:SetHeight(26)
+    selectUi.wire(button)
+    return button
+end
+
+function selectUi.label(button, text)
+    if type(button.OverrideText) == "function" then
+        button:OverrideText(text)
+    elseif button.plain and button.SetText then
+        button:SetText(text)
+        smallText(button)
+    end
+end
+
+selectUi.wire(customZoneSelect)
+customZoneSelect.menuKind = "zone"
+customZoneSelect.fill = function(root)
+    local ok, groups = pcall(selectUi.zoneGroups)
+    customZoneSelect.groups = ok and groups or {}
+    if root and ok then selectUi.fillZones(root) end
+end
+selectUi.label(customZoneSelect, selectedZoneText())
+
+function ns.RenderUtility()
+    if not utilityPage:IsShown() then return end
+    silent = true
+    local menu = type(ns.UtilityMenu) == "function" and ns.UtilityMenu(utilityQuery) or nil
+    local searching = utilityQuery ~= ""
+    local inGuide = ns.UtilitySelected and ns.UtilitySelected("auction") or false
+    local showAuction = inGuide or (menu and menu.auction) or false
+    if searching and type(ns.CatalogMatch) == "function" then
+        showAuction = (showAuction and ns.CatalogMatch(utilityQuery, { "Auction House" }, nil, nil)) and true or false
+    end
+    auctionRow:SetShown(showAuction)
+    auctionButton:SetEnabled((showAuction and menu and menu.auction and not inGuide) and true or false)
+    if inGuide then
+        auctionStatus:SetText("Step in guide")
+        auctionStatus:SetTextColor(0.25, 0.85, 0.28)
+    else
+        auctionStatus:SetText("Step not in guide")
+        auctionStatus:SetTextColor(0.92, 0.28, 0.24)
+    end
+    utilityScroll:ClearAllPoints()
+    utilityScroll:SetPoint("TOPLEFT", 0, showAuction and -76 or -46)
+    utilityScroll:SetPoint("BOTTOMRIGHT", -18, 0)
+
+    local child = utilityScroll.child
+    local y, used = 0, 0
     utilityEmpty:Hide()
     if not menu or not menu.ready then
         utilityEmpty:SetText("Reading townsfolk…")
         utilityEmpty:Show()
         y = 24
     else
-        local showAuction = menu.auction and true or false
-        if searching and type(ns.CatalogMatch) == "function" then
-            showAuction = showAuction and ns.CatalogMatch(utilityQuery, { "Auction House" }, nil, nil) or false
+        for _, entry in ipairs(menu.menus or {}) do
+            local title = entry.title or "Visits"
+            local groups = entry.groups
+            local prefix = entry.keyPrefix or ""
+            local tip = entry.tip
+            used = used + 1
+            local button = utilitySelects[used]
+            if not button then
+                button = selectUi.new(child)
+                utilitySelects[used] = button
+            end
+            button.menuKind = "utility"
+            button.keyPrefix = prefix
+            button.groups = groups
+            button.fill = function(root)
+                if root then selectUi.fillUtility(root, groups, prefix, tip) end
+            end
+            button:ClearAllPoints()
+            button:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
+            button:SetPoint("RIGHT", child, "RIGHT", -8, 0)
+            button:SetHeight(26)
+            selectUi.label(button, title)
+            button:Show()
+            y = y + 32
         end
-        if showAuction then
-            addHeader("Auction House")
-            addCheck(8, "auction", "Auction House", "Auction House",
-                "Uses the capital house with the smallest detour. The city is chosen again whenever the route is rebuilt.")
-        end
-        addGrouped("Flight masters", "flight", "flight:", menu.flight,
-            "Learns this flight point. The stop comes off when you talk to them or reach the pin.")
-        addGrouped("Class trainers", "class", "class:", menu.class, "Visits this class trainer.")
-        for _, prof in ipairs(menu.professions or {}) do
-            addGrouped((prof.name or "Profession") .. " trainers", "skill" .. tostring(prof.skill or ""), "prof:", prof.zones,
-                "Visits this profession trainer.")
-        end
-        if y == 0 then
+        if used == 0 and not showAuction then
             utilityEmpty:SetText(searching and "No stops match." or "No matching townsfolk for this character.")
             utilityEmpty:Show()
             y = 24
         end
     end
-    hideRest(utilityHeaders, headers)
-    hideRest(utilityZones, zones)
-    hideRest(utilityChecks, checks)
+    hideRest(utilitySelects, used)
     fit(utilityScroll, math.max(y, 1))
     silent = false
-end
-
-local function customGroupRow(parent)
-    local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(20)
-    row.expand = CreateFrame("Button", nil, row)
-    row.expand:SetSize(16, 16)
-    row.expand:SetPoint("LEFT", 0, 0)
-    paintExpand(row.expand, false)
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    row.name:SetPoint("LEFT", row.expand, "RIGHT", 2, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.name:SetJustifyH("LEFT")
-    clip(row.name)
-    local function toggle()
-        if silent or type(row.groupName) ~= "string" then return end
-        customGroupsOpen[row.groupName] = not customGroupsOpen[row.groupName]
-        if ns.RenderCustom then ns.RenderCustom() end
-    end
-    row:SetScript("OnClick", toggle)
-    row.expand:SetScript("OnClick", toggle)
-    return row
-end
-
-local function customZoneButton(parent)
-    local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(18)
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", 0, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.name:SetJustifyH("LEFT")
-    clip(row.name)
-    row:SetScript("OnClick", function()
-        if silent or type(row.areaId) ~= "number" then return end
-        customAreaId = row.areaId
-        customStatus:SetText("")
-        paintCustomForm()
-        if ns.RenderCustom then ns.RenderCustom() end
-    end)
-    return row
 end
 
 function ns.RenderCustom()
@@ -3035,54 +3126,7 @@ function ns.RenderCustom()
     end
     paintCustomForm()
     local child = customScroll.child
-    local y, groups, zones, lines, steps = 0, 0, 0, 0, 0
-    lines = takeLine(customLines, lines, child, y, 4, "Zones", "GameFontNormal")
-    y = y + 22
-    local zoneGroups = type(ns.CustomZoneGroups) == "function" and ns.CustomZoneGroups() or {}
-    if #zoneGroups == 0 then
-        lines = takeLine(customLines, lines, child, y, 8, "Zones are not available yet.", "GameFontDisable")
-        y = y + 20
-    end
-    for _, group in ipairs(zoneGroups) do
-        groups = groups + 1
-        local row = customGroups[groups]
-        if not row then
-            row = customGroupRow(child)
-            customGroups[groups] = row
-        end
-        local open = customGroupsOpen[group.name] == true
-        row.groupName = group.name
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
-        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        row.name:SetText(group.name)
-        paintExpand(row.expand, open)
-        row:Show()
-        y = y + 20
-        if open then
-            for _, zone in ipairs(group.zones or {}) do
-                zones = zones + 1
-                local zoneRow = customZoneRows[zones]
-                if not zoneRow then
-                    zoneRow = customZoneButton(child)
-                    customZoneRows[zones] = zoneRow
-                end
-                zoneRow.areaId = zone.areaId
-                zoneRow:ClearAllPoints()
-                zoneRow:SetPoint("TOPLEFT", child, "TOPLEFT", 28, -y)
-                zoneRow:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-                zoneRow.name:SetText(zone.name or "Zone")
-                if zone.areaId == customAreaId then
-                    zoneRow.name:SetTextColor(1, 0.82, 0)
-                else
-                    zoneRow.name:SetTextColor(1, 1, 1)
-                end
-                zoneRow:Show()
-                y = y + 18
-            end
-        end
-    end
-    y = y + 10
+    local y, lines, steps = 0, 0, 0
     lines = takeLine(customLines, lines, child, y, 4, "Steps", "GameFontNormal")
     y = y + 22
     local savedSteps = {}
@@ -3113,14 +3157,11 @@ function ns.RenderCustom()
             }),
         }, true)
     end
-    hideRest(customGroups, groups)
-    hideRest(customZoneRows, zones)
     hideRest(customLines, lines)
     hideRest(customSteps, steps)
     fit(customScroll, math.max(y, 1))
     silent = false
 end
-
 quests.onPresent = function()
     openChains = {}
     routeOpen = {}

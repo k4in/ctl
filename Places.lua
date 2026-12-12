@@ -86,6 +86,79 @@ function ns.CapitalSide(areaId)
     return capital and CAPITAL_SET[capital] or nil
 end
 
+-- The zone a pin is filed under. A capital district stays the city. Any other subzone uses its parent zone.
+function ns.ParentArea(areaId)
+    if type(areaId) ~= "number" then return nil end
+    local capital = ns.CapitalArea(areaId)
+    if type(capital) == "number" then return capital end
+    local group = type(ns.ZoneGroup) == "function" and ns.ZoneGroup(areaId) or nil
+    if type(group) == "number" then return group end
+    return areaId
+end
+
+-- Classic continent maps are 1415 and 1414. Some clients use 13 and 12 for the same continents.
+local EASTERN_CONTINENT = { [1415] = true, [13] = true }
+local KALIMDOR_CONTINENT = { [1414] = true, [12] = true }
+
+local function regionRank(key)
+    if key == "eastern" then return 1 end
+    if key == "kalimdor" then return 2 end
+    if key == "cities" then return 3 end
+    if key == "other" then return 5 end
+    return 4
+end
+
+function ns.RegionOf(areaId)
+    if ns.CapitalArea(areaId) then return "cities", "Major cities" end
+    local continent = type(ns.ContinentOfArea) == "function" and ns.ContinentOfArea(areaId) or nil
+    if type(continent) ~= "number" then return "other", "Other" end
+    if EASTERN_CONTINENT[continent] then return "eastern", "Eastern Kingdoms" end
+    if KALIMDOR_CONTINENT[continent] then return "kalimdor", "Kalimdor" end
+    local name
+    if C_Map and C_Map.GetMapInfo then
+        local ok, info = pcall(C_Map.GetMapInfo, continent)
+        name = ok and type(info) == "table" and plain(info.name) or nil
+    end
+    if type(name) == "string" and name ~= "" then
+        -- string.lower leaves non-ASCII letters alone, so the German name still starts with Ö.
+        local folded = name:lower()
+        if folded:find("eastern kingdoms", 1, true) or folded:find("stliche k", 1, true) then
+            return "eastern", "Eastern Kingdoms"
+        end
+        if folded:find("kalimdor", 1, true) then return "kalimdor", "Kalimdor" end
+        return "map" .. continent, name
+    end
+    return "other", "Other"
+end
+
+function ns.GroupByRegion(entries)
+    local buckets = {}
+    for _, entry in ipairs(entries or {}) do
+        if type(entry) == "table" then
+            local key, label = ns.RegionOf(entry.areaId)
+            local group = buckets[key]
+            if not group then
+                group = { key = key, name = label, rank = regionRank(key), npcs = {} }
+                buckets[key] = group
+            end
+            group.npcs[#group.npcs + 1] = entry
+        end
+    end
+    local groups = {}
+    for _, group in pairs(buckets) do
+        table.sort(group.npcs, function(a, b)
+            if a.zone ~= b.zone then return (a.zone or "") < (b.zone or "") end
+            return (a.name or "") < (b.name or "")
+        end)
+        groups[#groups + 1] = group
+    end
+    table.sort(groups, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        return (a.name or "") < (b.name or "")
+    end)
+    return groups
+end
+
 -- Flight masters, class trainers, profession trainers, and capital auctioneers.
 -- subName is the raw English title. capital is that NPC's capital area, or nil.
 function ns.ClassifyNpc(flags, subName, faction, classFile, capital)
@@ -274,67 +347,72 @@ function ns.StartPlaces()
     end)
 end
 
-local function grouped(list)
-    local zones, order = {}, {}
-    for _, entry in ipairs(list or {}) do
-        local zone = entry.zone or "No zone"
-        local bucket = zones[zone]
-        if not bucket then
-            bucket = {}
-            zones[zone] = bucket
-            order[#order + 1] = zone
-        end
-        bucket[#bucket + 1] = entry
-    end
-    table.sort(order)
-    local groups = {}
-    for _, zone in ipairs(order) do
-        groups[#groups + 1] = { zone = zone, npcs = zones[zone] }
-    end
-    return groups
-end
-
 local function knownSkill(skill, known)
     if type(known) ~= "table" then return false end
     return known[skill] == true
+end
+
+local function areaLabel(areaId, fallback)
+    local parent = ns.ParentArea(areaId)
+    local name
+    if type(ns.ZoneName) == "function" and type(parent) == "number" then
+        name = ns.ZoneName(parent)
+    end
+    if type(name) == "string" and name ~= "" and name ~= "No zone" and name:sub(1, 5) ~= "Area " then
+        return name
+    end
+    if type(fallback) == "string" and fallback ~= "" and fallback ~= "No zone" then return fallback end
+    return "No zone"
 end
 
 function ns.UtilityMenu(query)
     local menu = {
         ready = catalog.ready,
         auction = catalog.ready and next(catalog.auction) ~= nil,
-        flight = {},
-        class = {},
-        professions = {},
+        menus = {},
     }
-    local function keep(entry)
-        if type(query) ~= "string" or query == "" then return true end
-        if type(ns.CatalogMatch) ~= "function" then return true end
-        return ns.CatalogMatch(query, { entry.name, entry.zone }, { entry.npcId }, entry.zone)
-    end
-    local function filter(list)
-        local matched = {}
+    local function present(list)
+        local shown = {}
         for _, entry in ipairs(list or {}) do
-            if keep(entry) then matched[#matched + 1] = entry end
+            local zone = areaLabel(entry.areaId, entry.zone)
+            local matched = true
+            if type(query) == "string" and query ~= "" and type(ns.CatalogMatch) == "function" then
+                matched = ns.CatalogMatch(query, { entry.name, zone }, { entry.npcId }, zone)
+            end
+            if matched then
+                shown[#shown + 1] = {
+                    npcId = entry.npcId,
+                    name = entry.name,
+                    areaId = entry.areaId,
+                    zone = zone,
+                }
+            end
         end
-        return grouped(matched)
+        return ns.GroupByRegion(shown)
     end
-    menu.flight = filter(catalog.flight)
-    menu.class = filter(catalog.class)
+    local function addMenu(title, keyPrefix, groups, tip)
+        if type(groups) == "table" and #groups > 0 then
+            menu.menus[#menu.menus + 1] = {
+                title = title,
+                keyPrefix = keyPrefix,
+                groups = groups,
+                tip = tip,
+            }
+        end
+    end
+    local visitTip = "The stop leaves the guide when you talk to them or reach the pin. You can add it again afterwards."
+    addMenu("Flight masters", "flight:", present(catalog.flight), visitTip)
+    addMenu("Class trainers", "class:", present(catalog.class), visitTip)
     local known = type(ns.KnownProfessions) == "function" and ns.KnownProfessions() or nil
     local skills = {}
     for skill in pairs(catalog.prof) do skills[#skills + 1] = skill end
-    table.sort(skills)
+    table.sort(skills, function(a, b)
+        return (PROF_NAME[a] or "") < (PROF_NAME[b] or "")
+    end)
     for _, skill in ipairs(skills) do
         if knownSkill(skill, known) then
-            local zones = filter(catalog.prof[skill])
-            if #zones > 0 then
-                menu.professions[#menu.professions + 1] = {
-                    skill = skill,
-                    name = PROF_NAME[skill] or ("Profession " .. skill),
-                    zones = zones,
-                }
-            end
+            local name = PROF_NAME[skill] or ("Profession " .. skill)
+            addMenu(name .. " trainers", "prof:", present(catalog.prof[skill]), visitTip)
         end
     end
     return menu
@@ -547,21 +625,14 @@ function ns.CustomZoneGroups()
     end
     for _, areaId in ipairs(areas) do
         if type(ns.IsDungeonArea) ~= "function" or not ns.IsDungeonArea(areaId) then
-            if type(ns.ZoneGroup) ~= "function" or ns.ZoneGroup(areaId) == nil then
+            local subzone = type(ns.ZoneGroup) == "function" and ns.ZoneGroup(areaId) ~= nil
+            local capitalZone = ns.CapitalArea(areaId) == areaId
+            if capitalZone or not subzone then
                 local name = type(ns.ZoneName) == "function" and ns.ZoneName(areaId) or nil
                 if type(name) == "string" and name ~= "" and name:sub(1, 5) ~= "Area " then
-                    if CAPITAL_SET[areaId] then
-                        add("Capitals", areaId, name)
-                    else
-                        local continent = type(ns.ContinentOfArea) == "function" and ns.ContinentOfArea(areaId) or nil
-                        local label = "Other"
-                        if type(continent) == "number" and C_Map and C_Map.GetMapInfo then
-                            local ok, info = pcall(C_Map.GetMapInfo, continent)
-                            local mapName = ok and type(info) == "table" and plain(info.name) or nil
-                            if type(mapName) == "string" and mapName ~= "" then label = mapName end
-                        end
-                        add(label, areaId, name)
-                    end
+                    local key, label = ns.RegionOf(areaId)
+                    add(key, areaId, name)
+                    buckets[key].label = label
                 end
             end
         end
@@ -570,15 +641,16 @@ function ns.CustomZoneGroups()
         table.sort(list, function(a, b) return a.name < b.name end)
     end
     table.sort(order, function(a, b)
-        if a == "Capitals" then return true end
-        if b == "Capitals" then return false end
-        if a == "Other" then return false end
-        if b == "Other" then return true end
-        return a < b
+        local left, right = regionRank(a), regionRank(b)
+        if left ~= right then return left < right end
+        local aName = buckets[a] and buckets[a].label or a
+        local bName = buckets[b] and buckets[b].label or b
+        return aName < bName
     end)
     zoneGroups = {}
-    for _, name in ipairs(order) do
-        zoneGroups[#zoneGroups + 1] = { name = name, zones = buckets[name] }
+    for _, key in ipairs(order) do
+        local list = buckets[key]
+        zoneGroups[#zoneGroups + 1] = { name = list.label or key, zones = list }
     end
     return zoneGroups
 end
