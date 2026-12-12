@@ -802,7 +802,8 @@ local function pruneSkips(rows, plan)
         if type(bucket) ~= "table" then return end
         for key in pairs(bucket) do
             local questId = tonumber(tostring(key):match("^(%d+)"))
-            if not questId or not live[questId] then bucket[key] = nil end
+            local visit = type(key) == "string" and key:sub(1, 6) == "visit\031"
+            if not visit and (not questId or not live[questId]) then bucket[key] = nil end
         end
     end
     prune(db.skipped)

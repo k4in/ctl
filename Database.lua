@@ -1054,6 +1054,8 @@ end
 -- True when this step is already done, wherever it sits in the plan.
 function ns.SyncStop(stop, row, inLog)
     if type(stop) ~= "table" then return false end
+    -- A visit has no quest. Reaching the pin or talking to the NPC removes it.
+    if stop.kind == "visit" then return false end
     local present = type(row) == "table"
     -- Once the quest is in the log it is no longer a catalog plan or a reserved follow-up.
     if present and (stop.followup or stop.planned) then
@@ -1233,6 +1235,7 @@ function ns.StepIcon(stop)
         if stop.kind == "accept" then name = "available"
         elseif stop.kind == "turnin" then name = "complete"
         elseif stop.kind == "objective" then name = "event"
+        elseif stop.kind == "visit" then name = "talk"
         else return nil
         end
     end
