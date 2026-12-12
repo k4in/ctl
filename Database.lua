@@ -231,6 +231,19 @@ function ns.HasMapPoint(stop)
         and ns.MapFraction(stop.y) ~= nil
 end
 
+function ns.AreaList()
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    local list = {}
+    if type(areaToUi) ~= "table" then return list end
+    for areaId, mapId in pairs(areaToUi) do
+        if type(areaId) == "number" and areaId > 0 and type(mapId) == "number" and mapId > 0 then
+            list[#list + 1] = areaId
+        end
+    end
+    table.sort(list)
+    return list
+end
+
 function ns.ContinentOfArea(areaId)
     if not areaToUi or type(areaId) ~= "number" then return nil end
     local mapId = areaToUi[areaId]

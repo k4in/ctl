@@ -327,7 +327,7 @@ options.onPresent = function()
     ns.PaintOptions()
 end
 
-local guide = chrome("ClearTheLogGuide", 440, 580, "pos", 180, 0, 220, {
+local guide = chrome("ClearTheLogGuide", 440, 580, "pos", 180, 0, 270, {
     minW = 380, minH = 320, sizeKey = "sizeGuide", escape = false,
 })
 guide.title:SetText("Guide")
@@ -351,9 +351,9 @@ local function redIconButton(parent, texture, fallback)
 end
 
 local questsButton = CreateFrame("Button", nil, guide, "UIPanelButtonTemplate")
-questsButton:SetSize(64, 22)
+questsButton:SetSize(110, 22)
 questsButton:SetPoint("TOPRIGHT", -36, -12)
-questsButton:SetText("Plan")
+questsButton:SetText("Plan Route")
 
 local optionsButton = redIconButton(guide, "Interface\\Buttons\\UI-OptionsButton", "Interface\\Icons\\INV_Misc_Gear_01")
 optionsButton:SetPoint("RIGHT", questsButton, "LEFT", -6, 0)
@@ -743,7 +743,9 @@ local function stepRow(parent)
         addContacts(tipId)
         addFollowups(tipId)
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
+        if stop.kind ~= "visit" then
+            GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
+        end
         GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
@@ -758,7 +760,7 @@ local function stepRow(parent)
             if ns.RecalculateFromStep then ns.RecalculateFromStep(row.index) end
             return
         end
-        if ns.OpenQuestLog then ns.OpenQuestLog(row.stop.questId) end
+        if row.stop.kind ~= "visit" and ns.OpenQuestLog then ns.OpenQuestLog(row.stop.questId) end
     end)
     return row
 end
@@ -823,6 +825,12 @@ local function stepCaption(stop, current)
         local tag = "Turn in"
         if stop.followup then tag = tag .. " · Follow-up" end
         return tag, questTitle(stop)
+    end
+    if stop.kind == "visit" then
+        local tag = stop.questName or "Visit"
+        local label = stop.text
+        if type(label) ~= "string" or label == "" or label == tag then label = tag end
+        return tag, label
     end
     local tag = "Objective"
     if stop.followup then tag = tag .. " · Follow-up" end
@@ -1043,7 +1051,9 @@ currentCard:SetScript("OnEnter", function()
     if not stop then return end
     GameTooltip:SetOwner(currentCard, "ANCHOR_RIGHT")
     GameTooltip:SetText(stop.questName or "Step", 1, 0.82, 0)
-    GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
+    if stop.kind ~= "visit" then
+        GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
+    end
     GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
 end)
@@ -1054,7 +1064,7 @@ currentCard:SetScript("OnMouseUp", function(_, button)
         if ns.RecalculateFromStep then ns.RecalculateFromStep(currentCard.index) end
         return
     end
-    if ns.OpenQuestLog then ns.OpenQuestLog(currentCard.stop.questId) end
+    if currentCard.stop.kind ~= "visit" and ns.OpenQuestLog then ns.OpenQuestLog(currentCard.stop.questId) end
 end)
 
 local function paintCurrentCard(stop, index)
@@ -1358,19 +1368,21 @@ function ns.ToggleGuide()
 end
 
 local quests = chrome("ClearTheLogQuests", 500, 540, "posQuests", 0, -10, nil, {
-    minW = 400, minH = 280, sizeKey = "sizeQuests",
+    minW = 460, minH = 360, sizeKey = "sizeQuests",
 })
-quests.title:SetText("Plan")
+quests.title:SetText("Plan Route")
 quests.subtitle:SetText("")
 ns.quests = quests
 
 local planPage = "Log"
 local logQuery = ""
+local utilityQuery = ""
 local planTabButtons = {}
-local wipLabel = quests:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
-wipLabel:SetPoint("CENTER", 0, -10)
-wipLabel:SetText("WiP")
-wipLabel:Hide()
+local routeOpen = {}
+local utilityOpen = {}
+local customGroupsOpen = { Capitals = true }
+local customAreaId
+local customEditId
 
 local addAll = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
 addAll:SetSize(120, 22)
@@ -1381,14 +1393,119 @@ addAll:SetScript("OnClick", function()
     if ns.SetAllQuests then ns.SetAllQuests(true) end
 end)
 
-local removeAll = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
-removeAll:SetSize(120, 22)
-removeAll:SetPoint("LEFT", addAll, "RIGHT", 8, 0)
-removeAll:SetText("Reset")
-bindTip(removeAll, "Reset", "Clears the guide. Every quest comes out, including chain follow-ups.")
-removeAll:SetScript("OnClick", function()
+local function planBody(name)
+    local page = CreateFrame("Frame", name, quests)
+    page:SetPoint("TOPLEFT", 16, -70)
+    page:SetPoint("BOTTOMRIGHT", -16, 16)
+    page:Hide()
+    return page
+end
+
+local routePage = planBody("ClearTheLogRoutePage")
+local utilityPage = planBody("ClearTheLogUtilityPage")
+local customPage = planBody("ClearTheLogCustomPage")
+
+local resetRoute = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
+resetRoute:SetSize(100, 22)
+resetRoute:SetPoint("TOPLEFT", 8, -2)
+resetRoute:SetText("Reset")
+bindTip(resetRoute, "Reset", "Clears every quest, utility stop, and custom step from the guide.")
+resetRoute:SetScript("OnClick", function()
     if ns.ResetGuide then ns.ResetGuide() end
 end)
+local routeHint = routePage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+routeHint:SetPoint("LEFT", resetRoute, "RIGHT", 8, 0)
+routeHint:SetPoint("RIGHT", routePage, "RIGHT", -8, 0)
+routeHint:SetJustifyH("LEFT")
+routeHint:SetText("Grouped by source. Not the travel order.")
+local routeScroll = scroller(routePage, "ClearTheLogRouteScroll", 0, -28, -18, 0)
+
+local utilitySearch = CreateFrame("EditBox", nil, utilityPage, "InputBoxTemplate")
+utilitySearch:SetHeight(20)
+utilitySearch:SetPoint("TOPLEFT", 12, -4)
+utilitySearch:SetPoint("TOPRIGHT", utilityPage, "TOPRIGHT", -12, -4)
+utilitySearch:SetAutoFocus(false)
+utilitySearch:SetFontObject("GameFontHighlightSmall")
+utilitySearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+utilitySearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+local utilitySearchHint = utilitySearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+utilitySearchHint:SetPoint("LEFT", 6, 0)
+utilitySearchHint:SetText("Search")
+utilitySearch:SetScript("OnEditFocusGained", function() utilitySearchHint:Hide() end)
+utilitySearch:SetScript("OnEditFocusLost", function()
+    utilitySearchHint:SetShown(utilitySearch:GetText() == "")
+end)
+utilitySearch:SetScript("OnTextChanged", function(self)
+    local nextQuery = ns.SearchText(self:GetText())
+    if nextQuery == utilityQuery then return end
+    utilityQuery = nextQuery
+    if ns.RenderUtility then ns.RenderUtility() end
+end)
+local utilityHint = utilityPage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+utilityHint:SetPoint("TOPLEFT", 8, -28)
+utilityHint:SetPoint("RIGHT", utilityPage, "RIGHT", -8, 0)
+utilityHint:SetJustifyH("LEFT")
+utilityHint:SetText("Talking to them removes the stop. Reaching the pin does the same.")
+local utilityScroll = scroller(utilityPage, "ClearTheLogUtilityScroll", 0, -46, -18, 0)
+
+local customZoneLabel = customPage:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+customZoneLabel:SetPoint("TOPLEFT", 8, -2)
+customZoneLabel:SetPoint("RIGHT", customPage, "RIGHT", -80, 0)
+customZoneLabel:SetJustifyH("LEFT")
+customZoneLabel:SetText("Pick a zone.")
+local customX = CreateFrame("EditBox", nil, customPage, "InputBoxTemplate")
+customX:SetSize(52, 20)
+customX:SetPoint("TOPLEFT", 32, -24)
+customX:SetAutoFocus(false)
+customX:SetNumeric(false)
+customX:SetMaxLetters(8)
+customX:SetFontObject("GameFontHighlightSmall")
+customX:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local customY = CreateFrame("EditBox", nil, customPage, "InputBoxTemplate")
+customY:SetSize(52, 20)
+customY:SetPoint("LEFT", customX, "RIGHT", 28, 0)
+customY:SetAutoFocus(false)
+customY:SetMaxLetters(8)
+customY:SetFontObject("GameFontHighlightSmall")
+customY:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local xCaption = customPage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+xCaption:SetPoint("RIGHT", customX, "LEFT", -4, 0)
+xCaption:SetText("X")
+local yCaption = customPage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+yCaption:SetPoint("RIGHT", customY, "LEFT", -4, 0)
+yCaption:SetText("Y")
+local customAdd = CreateFrame("Button", nil, customPage, "UIPanelButtonTemplate")
+customAdd:SetSize(64, 22)
+customAdd:SetPoint("TOPRIGHT", -8, -24)
+customAdd:SetText("Add")
+local customDesc = CreateFrame("EditBox", nil, customPage, "InputBoxTemplate")
+customDesc:SetHeight(20)
+customDesc:SetPoint("LEFT", customY, "RIGHT", 12, 0)
+customDesc:SetPoint("RIGHT", customAdd, "LEFT", -8, 0)
+customDesc:SetAutoFocus(false)
+customDesc:SetMaxLetters(80)
+customDesc:SetFontObject("GameFontHighlightSmall")
+customDesc:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local customDescHint = customDesc:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+customDescHint:SetPoint("LEFT", 6, 0)
+customDescHint:SetText("Description")
+local function paintDescHint()
+    customDescHint:SetShown(customDesc:GetText() == "" and not customDesc:HasFocus())
+end
+customDesc:SetScript("OnEditFocusGained", function() customDescHint:Hide() end)
+customDesc:SetScript("OnEditFocusLost", paintDescHint)
+customDesc:SetScript("OnTextChanged", paintDescHint)
+local customCancel = CreateFrame("Button", nil, customPage, "UIPanelButtonTemplate")
+customCancel:SetSize(64, 20)
+customCancel:SetPoint("TOPRIGHT", -8, 0)
+customCancel:SetText("Cancel")
+customCancel:Hide()
+local customStatus = customPage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+customStatus:SetPoint("TOPLEFT", 8, -48)
+customStatus:SetPoint("RIGHT", customPage, "RIGHT", -8, 0)
+customStatus:SetJustifyH("LEFT")
+customStatus:SetText("")
+local customScroll = scroller(customPage, "ClearTheLogCustomScroll", 0, -66, -18, 0)
 
 local logSearch = CreateFrame("EditBox", nil, quests, "InputBoxTemplate")
 logSearch:SetHeight(20)
@@ -1429,18 +1546,32 @@ local function showPlanPage(name)
     planPage = name
     local log = name == "Log"
     local catalog = name == "Quests"
+    local route = name == "Current Route"
+    local utility = name == "Utility"
+    local custom = name == "Custom"
     addAll:SetShown(log)
-    removeAll:SetShown(log)
     logSearch:SetShown(log)
     if not log then logSearch:ClearFocus() end
     logSearchHint:SetShown(log and logSearch:GetText() == "" and not logSearch:HasFocus())
     questHint:SetShown(log)
     questScroll:SetShown(log)
     questStatus:SetShown(log)
-    wipLabel:SetShown(not log and not catalog)
+    routePage:SetShown(route)
+    utilityPage:SetShown(utility)
+    if not utility then utilitySearch:ClearFocus() end
+    utilitySearchHint:SetShown(utility and utilitySearch:GetText() == "" and not utilitySearch:HasFocus())
+    customPage:SetShown(custom)
+    if not custom then
+        if customX.ClearFocus then customX:ClearFocus() end
+        if customY.ClearFocus then customY:ClearFocus() end
+        if customDesc.ClearFocus then customDesc:ClearFocus() end
+    end
     if ns.SetCatalogShown then ns.SetCatalogShown(catalog) end
     if catalog and ns.StartCatalog then ns.StartCatalog() end
     if catalog and ns.RenderCatalog then ns.RenderCatalog() end
+    if route and ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
+    if utility and ns.RenderUtility then ns.RenderUtility() end
+    if custom and ns.RenderCustom then ns.RenderCustom() end
     for _, button in ipairs(planTabButtons) do
         local font = button.GetFontString and button:GetFontString() or nil
         if font then
@@ -1453,10 +1584,118 @@ local function showPlanPage(name)
     end
 end
 
+local function parseCoord(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub(",", ".")
+    local number = tonumber((text:match("^%s*(.-)%s*$")) or "")
+    if type(number) ~= "number" or number < 0 or number > 100 then return nil end
+    return number
+end
+
+local function formatCoord(number)
+    if type(number) ~= "number" then return "" end
+    local text = string.format("%.2f", number)
+    text = text:gsub("0+$", ""):gsub("%.$", "")
+    return text
+end
+
+local function selectedZoneText()
+    local name = "Pick a zone."
+    if type(customAreaId) == "number" and type(ns.ZoneName) == "function" then
+        local zone = ns.ZoneName(customAreaId)
+        if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then name = zone end
+    end
+    if customEditId then return "Editing: " .. name end
+    return name
+end
+
+local function paintCustomForm()
+    customZoneLabel:SetText(selectedZoneText())
+    if customAreaId or customEditId then
+        customZoneLabel:SetTextColor(1, 0.82, 0)
+    else
+        customZoneLabel:SetTextColor(0.5, 0.5, 0.5)
+    end
+    customAdd:SetText(customEditId and "Save" or "Add")
+    customCancel:SetShown(customEditId ~= nil)
+end
+
+local function clearCustomEdit()
+    customEditId = nil
+    customX:SetText("")
+    customY:SetText("")
+    customDesc:SetText("")
+    customStatus:SetText("")
+    paintCustomForm()
+end
+
+local function editCustom(id)
+    local db = ns.ready and ns.CharDB() or nil
+    local entry = db and type(db.custom) == "table" and db.custom[id] or nil
+    if type(entry) ~= "table" then return end
+    customEditId = id
+    customAreaId = entry.areaId
+    customX:SetText(formatCoord(entry.x))
+    customY:SetText(formatCoord(entry.y))
+    customDesc:SetText(type(entry.text) == "string" and entry.text or "")
+    customStatus:SetText("")
+    paintCustomForm()
+    showPlanPage("Custom")
+end
+
+local function commitCustom()
+    local x = parseCoord(customX:GetText())
+    local y = parseCoord(customY:GetText())
+    local text = customDesc:GetText() or ""
+    text = text:match("^%s*(.-)%s*$") or ""
+    if type(customAreaId) ~= "number" then
+        customStatus:SetText("Pick a zone first.")
+        return
+    end
+    if not x or not y then
+        customStatus:SetText("Enter X and Y from 0 to 100.")
+        return
+    end
+    if text == "" then
+        customStatus:SetText("Enter a short description.")
+        return
+    end
+    local saved
+    if customEditId then
+        saved = ns.UpdateCustom and ns.UpdateCustom(customEditId, customAreaId, x, y, text)
+    else
+        saved = ns.AddCustom and ns.AddCustom(customAreaId, x, y, text)
+    end
+    if not saved then
+        customStatus:SetText("That step could not be saved.")
+        return
+    end
+    customEditId = nil
+    customX:SetText("")
+    customY:SetText("")
+    customDesc:SetText("")
+    customStatus:SetText("")
+    paintCustomForm()
+end
+
+customAdd:SetScript("OnClick", commitCustom)
+customDesc:SetScript("OnEnterPressed", commitCustom)
+customCancel:SetScript("OnClick", function()
+    clearCustomEdit()
+    if ns.RenderCustom then ns.RenderCustom() end
+end)
+
 local previousTab
-for _, name in ipairs({ "Log", "Quests", "Utility", "Manual" }) do
+for _, tab in ipairs({
+    { "Current Route", 124 },
+    { "Log", 52 },
+    { "Quests", 70 },
+    { "Utility", 70 },
+    { "Custom", 70 },
+}) do
+    local name, width = tab[1], tab[2]
     local button = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
-    button:SetSize(78, 22)
+    button:SetSize(width, 22)
     button:SetText(name)
     button.page = name
     if previousTab then
@@ -1998,16 +2237,911 @@ function ns.RenderQuests(plan, err)
     silent = false
 end
 
+local routeRows = {}
+local routeMembers = {}
+local routeHeaders = {}
+local routeVisits = {}
+local routeEmpty = routeScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+routeEmpty:SetPoint("TOPLEFT", routeScroll.child, "TOPLEFT", 4, 0)
+routeEmpty:SetJustifyH("LEFT")
+routeEmpty:Hide()
+
+local utilityHeaders = {}
+local utilityZones = {}
+local utilityChecks = {}
+local utilityEmpty = utilityScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+utilityEmpty:SetPoint("TOPLEFT", utilityScroll.child, "TOPLEFT", 4, 0)
+utilityEmpty:SetJustifyH("LEFT")
+utilityEmpty:Hide()
+
+local customGroups = {}
+local customZoneRows = {}
+local customSteps = {}
+local customLines = {}
+
+local function hideRest(pool, used)
+    for index = used + 1, #pool do pool[index]:Hide() end
+end
+
+local function smallText(button)
+    local font = button.GetFontString and button:GetFontString() or nil
+    if font then font:SetFontObject("GameFontHighlightSmall") end
+end
+
+local function takeLine(pool, used, parent, y, indent, text, fontObject)
+    used = used + 1
+    local line = pool[used]
+    if not line then
+        line = parent:CreateFontString(nil, "ARTWORK", fontObject or "GameFontNormal")
+        line:SetJustifyH("LEFT")
+        pool[used] = line
+    end
+    if fontObject and line.SetFontObject then line:SetFontObject(fontObject) end
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", parent, "TOPLEFT", indent, -y)
+    line:SetPoint("RIGHT", parent, "RIGHT", -8, 0)
+    line:SetText(text)
+    line:Show()
+    return used
+end
+
+local function chainIdsOf(root)
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(root) or nil
+    if chain and type(chain.ids) == "table" and #chain.ids > 0 then return chain.ids end
+    return { root }
+end
+
+local function memberRootMap()
+    local map = {}
+    if type(ns.PickedRoots) ~= "function" then return map end
+    for _, root in ipairs(ns.PickedRoots()) do
+        map[root] = root
+        for _, id in ipairs(chainIdsOf(root)) do map[id] = root end
+    end
+    return map
+end
+
+local function areaZoneName(areaId)
+    if type(ns.ZoneName) ~= "function" then return nil end
+    local name = ns.ZoneName(areaId)
+    if type(name) == "string" and name ~= "" and name ~= "No zone" then return name end
+    return nil
+end
+
+local function questZoneName(questId)
+    if type(ns.QuestNumber) == "function" then
+        local area = ns.QuestNumber(questId, "zoneOrSort")
+        local name = areaZoneName(area)
+        if name then return name end
+    end
+    return "No zone"
+end
+
+local function firstOpenId(ids)
+    for index, id in ipairs(ids) do
+        if not (type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)) then
+            return id, index
+        end
+    end
+    return ids[#ids], #ids
+end
+
+local function dropRouteQuest(row)
+    if row.mode == "pick" then
+        if ns.SetPicked then ns.SetPicked(row.anchor or row.questId, false) end
+        if ns.RequestRefresh then ns.RequestRefresh("manual") end
+        return
+    end
+    if row.pending and type(ns.DropQuestLine) == "function" and ns.IsIncluded(row.questId) then
+        ns.DropQuestLine(row.questId)
+        return
+    end
+    if ns.SetIncluded then ns.SetIncluded(row.questId, false) end
+    if ns.RequestRefresh then ns.RequestRefresh("manual") end
+end
+
+local function routeQuestRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(ROW_QUEST)
+    row:EnableMouse(true)
+    row.shade = row:CreateTexture(nil, "BACKGROUND")
+    row.shade:SetAllPoints()
+    row.shade:SetColorTexture(1, 1, 1, 0.04)
+    row.check = CreateFrame("CheckButton", nil, row)
+    row.check:SetSize(24, 24)
+    row.check:SetPoint("LEFT", 2, 0)
+    styleCheck(row.check)
+    row.check:SetScript("OnClick", function(self)
+        if silent or not row.questId then return end
+        if self:GetChecked() then return end
+        dropRouteQuest(row)
+    end)
+    row.expand = CreateFrame("Button", nil, row)
+    row.expand:SetSize(18, 18)
+    row.expand:SetPoint("RIGHT", -6, 0)
+    row.expand:SetScript("OnClick", function()
+        if silent or not row.openKey then return end
+        if routeOpen[row.openKey] == false then
+            routeOpen[row.openKey] = nil
+        else
+            routeOpen[row.openKey] = false
+        end
+        if ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
+    end)
+    paintExpand(row.expand, false)
+    row.chainLabel = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
+    row.chainLabel:SetWidth(48)
+    row.chainLabel:SetJustifyH("RIGHT")
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    clip(row.name)
+    row.hit = CreateFrame("Button", nil, row)
+    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+    row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+    row.hit:SetScript("OnClick", function()
+        if silent or not row.questId then return end
+        dropRouteQuest(row)
+    end)
+    local function enter(owner)
+        if row.mode == "log" then
+            showQuestTip(row, owner)
+            return
+        end
+        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+        GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
+        if row.chainText then GameTooltip:AddLine(row.chainText, 1, 0.82, 0) end
+        GameTooltip:AddLine("Uncheck to take this chain out of the guide.", 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end
+    row:SetScript("OnEnter", function() enter(row) end)
+    row:SetScript("OnLeave", hideQuestTip)
+    row.check:SetScript("OnEnter", function(self) enter(self) end)
+    row.check:SetScript("OnLeave", hideQuestTip)
+    row.hit:SetScript("OnEnter", function() enter(row.hit) end)
+    row.hit:SetScript("OnLeave", hideQuestTip)
+    return row
+end
+
+local function routeMemberRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(ROW_CHAIN)
+    row.shade = row:CreateTexture(nil, "BACKGROUND")
+    row.shade:SetAllPoints()
+    row.shade:SetColorTexture(1, 0.82, 0, 0.06)
+    row.rail = row:CreateTexture(nil, "ARTWORK")
+    row.rail:SetPoint("TOPLEFT", 22, 0)
+    row.rail:SetPoint("BOTTOMLEFT", 22, 0)
+    row.rail:SetWidth(2)
+    row.rail:SetColorTexture(1, 0.82, 0, 0.55)
+    row.check = CreateFrame("CheckButton", nil, row)
+    row.check:SetSize(22, 22)
+    row.check:SetPoint("LEFT", 30, 0)
+    styleCheck(row.check)
+    if row.check.SetMotionScriptsWhileDisabled then row.check:SetMotionScriptsWhileDisabled(true) end
+    row.check:SetScript("OnClick", function(self)
+        if silent or row.done or row.role ~= "followup" or not row.anchor or not row.memberId then
+            if row.role == "current" then
+                self:SetChecked(row.parentIncluded and true or false)
+            else
+                self:SetChecked(row.done and true or false)
+            end
+            return
+        end
+        if ns.AdjustChain then ns.AdjustChain(row.anchor, row.memberId) end
+        if ns.RequestRefresh then ns.RequestRefresh("manual") end
+    end)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    clip(row.name)
+    row.check:SetScript("OnEnter", function(self) showChainTip(row, self) end)
+    row.check:SetScript("OnLeave", hideQuestTip)
+    row.hit = CreateFrame("Button", nil, row)
+    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+    row.hit:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
+    row.hit:SetScript("OnClick", function()
+        if silent or row.role ~= "followup" then return end
+        row.check:Click()
+    end)
+    row.hit:SetScript("OnEnter", function() showChainTip(row, row.hit) end)
+    row.hit:SetScript("OnLeave", hideQuestTip)
+    return row
+end
+
+local function actionRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(26)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    clip(row.name)
+    row.edit = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.edit:SetSize(48, 18)
+    row.edit:SetText("Edit")
+    smallText(row.edit)
+    row.remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.remove:SetSize(64, 18)
+    row.remove:SetText("Remove")
+    smallText(row.remove)
+    row.remove:SetScript("OnClick", function()
+        if silent then return end
+        if type(row.customId) == "number" and ns.RemoveCustom then
+            ns.RemoveCustom(row.customId)
+            return
+        end
+        if type(row.visitKey) == "string" and ns.SetUtility then
+            ns.SetUtility(row.visitKey, false)
+        end
+    end)
+    row.edit:SetScript("OnClick", function()
+        if silent or type(row.customId) ~= "number" then return end
+        editCustom(row.customId)
+    end)
+    row.remove:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Remove", 1, 0.82, 0)
+        GameTooltip:AddLine("Takes this stop out of the guide.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    row.remove:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row.edit:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Edit", 1, 0.82, 0)
+        GameTooltip:AddLine("Change the zone, coordinates, or description.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    row.edit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return row
+end
+
+local function placeAction(pool, used, parent, y, stop, showEdit)
+    used = used + 1
+    local row = pool[used]
+    if not row then
+        row = actionRow(parent)
+        pool[used] = row
+    end
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+    row.customId = stop.customId
+    row.visitKey = stop.visitKey
+    row.remove:ClearAllPoints()
+    row.remove:SetPoint("RIGHT", -4, 0)
+    row.edit:ClearAllPoints()
+    row.name:ClearAllPoints()
+    row.name:SetPoint("LEFT", 12, 0)
+    if showEdit then
+        row.edit:Show()
+        row.edit:SetPoint("RIGHT", row.remove, "LEFT", -4, 0)
+        row.name:SetPoint("RIGHT", row.edit, "LEFT", -6, 0)
+    else
+        row.edit:Hide()
+        row.name:SetPoint("RIGHT", row.remove, "LEFT", -6, 0)
+    end
+    row.name:SetText(stop.label or stop.text or "Visit")
+    row:Show()
+    return used, y + 26
+end
+
+local function placeMembers(parent, y, used, anchor, parentIncluded, pendingAccept)
+    local view = type(ns.ChainView) == "function" and ns.ChainView(anchor) or nil
+    for _, member in ipairs(view and view.members or {}) do
+        used = used + 1
+        local childRow = routeMembers[used]
+        if not childRow then
+            childRow = routeMemberRow(parent)
+            routeMembers[used] = childRow
+        end
+        childRow:ClearAllPoints()
+        childRow:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+        childRow:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+        childRow:Show()
+        childRow.anchor = anchor
+        childRow.logQuestId = anchor
+        childRow.memberId = member.id
+        childRow.role = member.role
+        childRow.pendingAccept = pendingAccept and member.role == "current" or false
+        childRow.parentIncluded = parentIncluded and true or false
+        childRow.included = member.included and true or false
+        childRow.level = member.level
+        childRow.tipName = member.name
+        local finished = member.role == "past"
+        if not finished and member.role ~= "current" and ns.IsQuestDone and ns.IsQuestDone(member.id) then
+            finished = true
+        end
+        childRow.done = finished
+        childRow.name:SetText(chainMemberText(member, finished, childRow.pendingAccept))
+        if member.role == "current" then
+            childRow.check:Enable()
+            childRow.check:SetChecked(parentIncluded and true or false)
+            childRow.check:Disable()
+            childRow.check:SetAlpha(1)
+            tintCheck(childRow.check, 1, 1, 1)
+        elseif finished then
+            childRow.check:Disable()
+            childRow.check:SetAlpha(1)
+            tintCheck(childRow.check, 0.55, 0.55, 0.55)
+            childRow.check:SetChecked(true)
+        else
+            childRow.check:Enable()
+            childRow.check:SetAlpha(1)
+            tintCheck(childRow.check, 1, 1, 1)
+            childRow.check:SetChecked(member.included and true or false)
+        end
+        y = y + ROW_CHAIN
+    end
+    return y, used
+end
+
+local function paintQuestBlock(parent, y, headers, rows, members, list, mode)
+    local groups = grouped(list)
+    for index, group in ipairs(groups) do
+        if index > 1 then y = y + ZONE_GAP end
+        headers = takeLine(routeHeaders, headers, parent, y, 8, group.zone, "GameFontHighlight")
+        y = y + 20
+        for _, quest in ipairs(group.quests) do
+            rows = rows + 1
+            local row = routeRows[rows]
+            if not row then
+                row = routeQuestRow(parent)
+                routeRows[rows] = row
+            end
+            local anchor = mode == "pick" and quest.anchor or quest.id
+            local openKey = mode == "pick" and quest.openKey or ("log:" .. tostring(quest.id))
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+            row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+            row:Show()
+            row.mode = mode
+            row.questId = quest.id
+            row.anchor = anchor
+            row.openKey = openKey
+            row.pending = quest.pending and true or false
+            row.known = quest.known
+            row.tipName = quest.name
+            row.objectives = quest.objectives
+            row.shade:SetShown(rows % 2 == 0)
+            local chain = quest.chain
+            local opened = chain and routeOpen[openKey] ~= false
+            row.chainText = chain and string.format("Chain %d/%d", chain.index, chain.total) or nil
+            if chain then
+                row.expand:Show()
+                paintExpand(row.expand, opened)
+                row.chainLabel:SetText(string.format("%d/%d", chain.index, chain.total))
+                row.chainLabel:Show()
+                row.chainLabel:SetTextColor(1, 0.82, 0)
+                row.name:ClearAllPoints()
+                row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+                row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+                row.hit:ClearAllPoints()
+                row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+                row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+                row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+            else
+                row.expand:Hide()
+                row.chainLabel:Hide()
+                row.name:ClearAllPoints()
+                row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+                row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                row.hit:ClearAllPoints()
+                row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+                row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+                row.hit:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+            end
+            local ready = (quest.complete and not quest.pending and mode ~= "pick") and "  |cff40ff40- done -|r" or ""
+            local titleColor = (mode ~= "pick" and quest.pending) and CHAIN_ACCEPT or "|cffffffff"
+            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
+            row.check:SetChecked(true)
+            y = y + ROW_QUEST
+            if opened then
+                y, members = placeMembers(parent, y, members, anchor, true, row.pending)
+            end
+        end
+    end
+    return y, headers, rows, members
+end
+
+local function visitBuckets(stops)
+    local buckets, order = {}, {}
+    for _, stop in ipairs(stops) do
+        local name = stop.questName or "Visit"
+        local list = buckets[name]
+        if not list then
+            list = {}
+            buckets[name] = list
+            order[#order + 1] = name
+        end
+        list[#list + 1] = stop
+    end
+    local function rank(name)
+        if name == "Flight master" then return 1 end
+        if name == "Class trainer" then return 2 end
+        if name == "Auction House" then return 9 end
+        return 3
+    end
+    table.sort(order, function(a, b)
+        local left, right = rank(a), rank(b)
+        if left ~= right then return left < right end
+        return a < b
+    end)
+    for _, name in ipairs(order) do
+        table.sort(buckets[name], function(a, b)
+            return (a.text or "") < (b.text or "")
+        end)
+    end
+    return order, buckets
+end
+
+local function collectVisits(plan)
+    local utility, custom = {}, {}
+    local seen = {}
+    for _, stop in ipairs(plan and plan.steps or {}) do
+        if type(stop) == "table" and stop.kind == "visit" then
+            if type(stop.customId) == "number" then
+                custom[#custom + 1] = stop
+                seen[stop.customId] = true
+            else
+                utility[#utility + 1] = stop
+            end
+        end
+    end
+    if ns.ready then
+        local saved = ns.CharDB().custom
+        if type(saved) == "table" then
+            local ids = {}
+            for id, entry in pairs(saved) do
+                if type(id) == "number" and not seen[id] and type(entry) == "table" then
+                    ids[#ids + 1] = id
+                end
+            end
+            table.sort(ids)
+            for _, id in ipairs(ids) do
+                local entry = saved[id]
+                custom[#custom + 1] = {
+                    customId = id,
+                    visitKey = "custom:" .. id,
+                    questName = "Custom",
+                    text = entry.text,
+                    areaId = entry.areaId,
+                    x = entry.x,
+                    y = entry.y,
+                }
+            end
+        end
+    end
+    table.sort(custom, function(a, b) return (a.customId or 0) < (b.customId or 0) end)
+    return utility, custom
+end
+
+local function customLabel(stop)
+    local zone = areaZoneName(stop.areaId) or "Zone"
+    local text = type(stop.text) == "string" and stop.text ~= "" and stop.text or "Custom"
+    return string.format("%s  %s (%s, %s)", text, zone, formatCoord(stop.x), formatCoord(stop.y))
+end
+
+function ns.RenderRoute(plan)
+    silent = true
+    local child = routeScroll.child
+    local y, headers, rows, members, visits = 0, 0, 0, 0, 0
+    local any = false
+    local function section(title)
+        if any then y = y + 12 end
+        any = true
+        headers = takeLine(routeHeaders, headers, child, y, 4, title, "GameFontNormal")
+        y = y + 22
+    end
+
+    local map = memberRootMap()
+    local logQuests = {}
+    for _, quest in ipairs(plan and plan.quests or {}) do
+        if quest.included and not (quest.pending and map[quest.id]) then
+            logQuests[#logQuests + 1] = quest
+        end
+    end
+    if #logQuests > 0 then
+        section("Log")
+        y, headers, rows, members = paintQuestBlock(child, y, headers, rows, members, logQuests, "log")
+    end
+
+    local picks = {}
+    if type(ns.PickedRoots) == "function" then
+        local live = ns.liveQuestIds
+        for _, root in ipairs(ns.PickedRoots()) do
+            local ids = chainIdsOf(root)
+            local inLog = false
+            if type(live) == "table" then
+                for _, id in ipairs(ids) do
+                    if live[id] then inLog = true break end
+                end
+            end
+            if not inLog then
+                local openId, openIndex = firstOpenId(ids)
+                local name = type(ns.QuestName) == "function" and ns.QuestName(openId) or nil
+                local level
+                if type(ns.QuestNumber) == "function" then
+                    local questLevel = ns.QuestNumber(openId, "questLevel")
+                    if type(questLevel) == "number" and questLevel > 0 then level = questLevel end
+                end
+                picks[#picks + 1] = {
+                    id = openId,
+                    anchor = root,
+                    openKey = "pick:" .. root,
+                    name = (type(name) == "string" and name ~= "" and name) or ("Quest " .. openId),
+                    level = level or 0,
+                    zone = questZoneName(root),
+                    chain = #ids > 1 and { index = openIndex, total = #ids } or nil,
+                }
+            end
+        end
+    end
+    if #picks > 0 then
+        section("Quests")
+        y, headers, rows, members = paintQuestBlock(child, y, headers, rows, members, picks, "pick")
+    end
+
+    local utilityStops, customStops = collectVisits(plan)
+    if #utilityStops > 0 then
+        section("Utility")
+        local order, buckets = visitBuckets(utilityStops)
+        for _, name in ipairs(order) do
+            headers = takeLine(routeHeaders, headers, child, y, 8, name, "GameFontHighlight")
+            y = y + 20
+            for _, stop in ipairs(buckets[name]) do
+                visits, y = placeAction(routeVisits, visits, child, y, {
+                    visitKey = stop.visitKey,
+                    text = stop.text or name,
+                }, false)
+            end
+        end
+    end
+    if #customStops > 0 then
+        section("Custom")
+        for _, stop in ipairs(customStops) do
+            visits, y = placeAction(routeVisits, visits, child, y, {
+                customId = stop.customId,
+                visitKey = stop.visitKey,
+                label = customLabel(stop),
+            }, true)
+        end
+    end
+
+    if not any then
+        routeEmpty:SetText(plan and "Nothing in the guide." or (ns.lastErr or ""))
+        routeEmpty:Show()
+        y = 24
+    else
+        routeEmpty:Hide()
+    end
+    hideRest(routeHeaders, headers)
+    hideRest(routeRows, rows)
+    hideRest(routeMembers, members)
+    hideRest(routeVisits, visits)
+    fit(routeScroll, math.max(y, 1))
+    silent = false
+end
+
+local function utilityZoneRow(parent)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(20)
+    row.expand = CreateFrame("Button", nil, row)
+    row.expand:SetSize(16, 16)
+    row.expand:SetPoint("LEFT", 0, 0)
+    paintExpand(row.expand, false)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", row.expand, "RIGHT", 2, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.name:SetJustifyH("LEFT")
+    clip(row.name)
+    row:SetScript("OnClick", function()
+        if silent or not row.toggle then return end
+        row.toggle()
+    end)
+    row.expand:SetScript("OnClick", function()
+        if row.toggle then row.toggle() end
+    end)
+    return row
+end
+
+local function utilityCheckRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(22)
+    row.check = CreateFrame("CheckButton", nil, row)
+    row.check:SetSize(22, 22)
+    styleCheck(row.check)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.name:SetJustifyH("LEFT")
+    clip(row.name)
+    row.check:SetScript("OnClick", function(self)
+        if silent or type(row.key) ~= "string" or not ns.SetUtility then return end
+        ns.SetUtility(row.key, self:GetChecked() and true or false)
+    end)
+    row.hit = CreateFrame("Button", nil, row)
+    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+    row.hit:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
+    row.hit:SetScript("OnClick", function()
+        if silent then return end
+        row.check:Click()
+    end)
+    local function tip(owner)
+        if type(row.tipTitle) ~= "string" or row.tipTitle == "" then return end
+        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+        GameTooltip:SetText(row.tipTitle, 1, 0.82, 0)
+        if type(row.tipBody) == "string" and row.tipBody ~= "" then
+            GameTooltip:AddLine(row.tipBody, 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end
+    row.check:SetScript("OnEnter", function(self) tip(self) end)
+    row.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row.hit:SetScript("OnEnter", function() tip(row.hit) end)
+    row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return row
+end
+
+function ns.RenderUtility()
+    if not utilityPage:IsShown() then return end
+    silent = true
+    local child = utilityScroll.child
+    local y, headers, zones, checks = 0, 0, 0, 0
+    local menu = type(ns.UtilityMenu) == "function" and ns.UtilityMenu(utilityQuery) or nil
+    local searching = utilityQuery ~= ""
+    local function addHeader(text)
+        headers = takeLine(utilityHeaders, headers, child, y, 4, text, "GameFontNormal")
+        y = y + 22
+    end
+    local function addZone(key, indent, title)
+        zones = zones + 1
+        local row = utilityZones[zones]
+        if not row then
+            row = utilityZoneRow(child)
+            utilityZones[zones] = row
+        end
+        local open = searching or utilityOpen[key] == true
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", child, "TOPLEFT", indent, -y)
+        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+        row.name:SetText(title)
+        paintExpand(row.expand, open)
+        row.toggle = function()
+            if searching then return end
+            utilityOpen[key] = not utilityOpen[key]
+            ns.RenderUtility()
+        end
+        row:Show()
+        y = y + 20
+        return open
+    end
+    local function addCheck(indent, key, name, tipTitle, tipBody)
+        checks = checks + 1
+        local row = utilityChecks[checks]
+        if not row then
+            row = utilityCheckRow(child)
+            utilityChecks[checks] = row
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
+        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+        row.key = key
+        row.tipTitle = tipTitle
+        row.tipBody = tipBody
+        row.check:ClearAllPoints()
+        row.check:SetPoint("LEFT", indent, 0)
+        row.name:ClearAllPoints()
+        row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+        row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        row.name:SetText(name)
+        row.check:SetChecked(ns.UtilitySelected and ns.UtilitySelected(key) or false)
+        row:Show()
+        y = y + 22
+    end
+    local function addGrouped(title, collapsePrefix, keyPrefix, groups, tip)
+        if type(groups) ~= "table" or #groups == 0 then return end
+        if y > 0 then y = y + 8 end
+        addHeader(title)
+        for _, group in ipairs(groups) do
+            local key = collapsePrefix .. "\031" .. (group.zone or "")
+            if addZone(key, 8, group.zone or "No zone") then
+                for _, npc in ipairs(group.npcs or {}) do
+                    if type(npc.npcId) == "number" then
+                        addCheck(36, keyPrefix .. npc.npcId, npc.name or "NPC", npc.name, tip)
+                    end
+                end
+            end
+        end
+    end
+
+    utilityEmpty:Hide()
+    if not menu or not menu.ready then
+        utilityEmpty:SetText("Reading townsfolk…")
+        utilityEmpty:Show()
+        y = 24
+    else
+        local showAuction = menu.auction and true or false
+        if searching and type(ns.CatalogMatch) == "function" then
+            showAuction = showAuction and ns.CatalogMatch(utilityQuery, { "Auction House" }, nil, nil) or false
+        end
+        if showAuction then
+            addHeader("Auction House")
+            addCheck(8, "auction", "Auction House", "Auction House",
+                "Uses the capital house with the smallest detour. The city is chosen again whenever the route is rebuilt.")
+        end
+        addGrouped("Flight masters", "flight", "flight:", menu.flight,
+            "Learns this flight point. The stop comes off when you talk to them or reach the pin.")
+        addGrouped("Class trainers", "class", "class:", menu.class, "Visits this class trainer.")
+        for _, prof in ipairs(menu.professions or {}) do
+            addGrouped((prof.name or "Profession") .. " trainers", "skill" .. tostring(prof.skill or ""), "prof:", prof.zones,
+                "Visits this profession trainer.")
+        end
+        if y == 0 then
+            utilityEmpty:SetText(searching and "No stops match." or "No matching townsfolk for this character.")
+            utilityEmpty:Show()
+            y = 24
+        end
+    end
+    hideRest(utilityHeaders, headers)
+    hideRest(utilityZones, zones)
+    hideRest(utilityChecks, checks)
+    fit(utilityScroll, math.max(y, 1))
+    silent = false
+end
+
+local function customGroupRow(parent)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(20)
+    row.expand = CreateFrame("Button", nil, row)
+    row.expand:SetSize(16, 16)
+    row.expand:SetPoint("LEFT", 0, 0)
+    paintExpand(row.expand, false)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.name:SetPoint("LEFT", row.expand, "RIGHT", 2, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.name:SetJustifyH("LEFT")
+    clip(row.name)
+    local function toggle()
+        if silent or type(row.groupName) ~= "string" then return end
+        customGroupsOpen[row.groupName] = not customGroupsOpen[row.groupName]
+        if ns.RenderCustom then ns.RenderCustom() end
+    end
+    row:SetScript("OnClick", toggle)
+    row.expand:SetScript("OnClick", toggle)
+    return row
+end
+
+local function customZoneButton(parent)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(18)
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", 0, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.name:SetJustifyH("LEFT")
+    clip(row.name)
+    row:SetScript("OnClick", function()
+        if silent or type(row.areaId) ~= "number" then return end
+        customAreaId = row.areaId
+        customStatus:SetText("")
+        paintCustomForm()
+        if ns.RenderCustom then ns.RenderCustom() end
+    end)
+    return row
+end
+
+function ns.RenderCustom()
+    if not customPage:IsShown() then return end
+    silent = true
+    if customEditId and ns.ready then
+        local saved = ns.CharDB().custom
+        if type(saved) ~= "table" or type(saved[customEditId]) ~= "table" then
+            customEditId = nil
+        end
+    end
+    paintCustomForm()
+    local child = customScroll.child
+    local y, groups, zones, lines, steps = 0, 0, 0, 0, 0
+    lines = takeLine(customLines, lines, child, y, 4, "Zones", "GameFontNormal")
+    y = y + 22
+    local zoneGroups = type(ns.CustomZoneGroups) == "function" and ns.CustomZoneGroups() or {}
+    if #zoneGroups == 0 then
+        lines = takeLine(customLines, lines, child, y, 8, "Zones are not available yet.", "GameFontDisable")
+        y = y + 20
+    end
+    for _, group in ipairs(zoneGroups) do
+        groups = groups + 1
+        local row = customGroups[groups]
+        if not row then
+            row = customGroupRow(child)
+            customGroups[groups] = row
+        end
+        local open = customGroupsOpen[group.name] == true
+        row.groupName = group.name
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
+        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+        row.name:SetText(group.name)
+        paintExpand(row.expand, open)
+        row:Show()
+        y = y + 20
+        if open then
+            for _, zone in ipairs(group.zones or {}) do
+                zones = zones + 1
+                local zoneRow = customZoneRows[zones]
+                if not zoneRow then
+                    zoneRow = customZoneButton(child)
+                    customZoneRows[zones] = zoneRow
+                end
+                zoneRow.areaId = zone.areaId
+                zoneRow:ClearAllPoints()
+                zoneRow:SetPoint("TOPLEFT", child, "TOPLEFT", 28, -y)
+                zoneRow:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+                zoneRow.name:SetText(zone.name or "Zone")
+                if zone.areaId == customAreaId then
+                    zoneRow.name:SetTextColor(1, 0.82, 0)
+                else
+                    zoneRow.name:SetTextColor(1, 1, 1)
+                end
+                zoneRow:Show()
+                y = y + 18
+            end
+        end
+    end
+    y = y + 10
+    lines = takeLine(customLines, lines, child, y, 4, "Steps", "GameFontNormal")
+    y = y + 22
+    local savedSteps = {}
+    if ns.ready then
+        local saved = ns.CharDB().custom
+        if type(saved) == "table" then
+            for id, entry in pairs(saved) do
+                if type(id) == "number" and type(entry) == "table" then
+                    savedSteps[#savedSteps + 1] = { id = id, entry = entry }
+                end
+            end
+        end
+    end
+    table.sort(savedSteps, function(a, b) return a.id < b.id end)
+    if #savedSteps == 0 then
+        lines = takeLine(customLines, lines, child, y, 8, "No custom steps.", "GameFontDisable")
+        y = y + 20
+    end
+    for _, step in ipairs(savedSteps) do
+        local entry = step.entry
+        steps, y = placeAction(customSteps, steps, child, y, {
+            customId = step.id,
+            label = customLabel({
+                text = entry.text,
+                areaId = entry.areaId,
+                x = entry.x,
+                y = entry.y,
+            }),
+        }, true)
+    end
+    hideRest(customGroups, groups)
+    hideRest(customZoneRows, zones)
+    hideRest(customLines, lines)
+    hideRest(customSteps, steps)
+    fit(customScroll, math.max(y, 1))
+    silent = false
+end
+
 quests.onPresent = function()
     openChains = {}
-    if ns.lastPlan or ns.lastErr then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
+    routeOpen = {}
+    if planPage == "Log" then
+        if ns.lastPlan or ns.lastErr then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
+    elseif planPage == "Current Route" and ns.RenderRoute then
+        ns.RenderRoute(ns.lastPlan, ns.lastErr)
+    elseif planPage == "Quests" and ns.RenderCatalog then
+        ns.RenderCatalog()
+    elseif planPage == "Utility" and ns.RenderUtility then
+        ns.RenderUtility()
+    elseif planPage == "Custom" and ns.RenderCustom then
+        ns.RenderCustom()
+    end
     ns.RequestRefresh("draw")
 end
 
 questsButton:SetScript("OnClick", function()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end)
-bindTip(questsButton, "Plan", "Opens the plan. Log is the quest log. Quests adds quests that are not in your log yet. Utility and Manual come later.")
+bindTip(questsButton, "Plan Route", "Opens the plan. Current Route is what the guide is walking. Log is the quest log. Quests adds quests that are not in your log yet. Utility and Custom add visits.")
 
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
@@ -2015,9 +3149,17 @@ end
 
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end
-    if quests:IsShown() then
+    if not quests:IsShown() then return end
+    if planPage == "Log" then
         ns.RenderQuests(plan, err)
-        if planPage == "Quests" and ns.RenderCatalog then ns.RenderCatalog() end
+    elseif planPage == "Current Route" then
+        ns.RenderRoute(plan, err)
+    elseif planPage == "Quests" then
+        if ns.RenderCatalog then ns.RenderCatalog() end
+    elseif planPage == "Utility" then
+        ns.RenderUtility()
+    elseif planPage == "Custom" then
+        ns.RenderCustom()
     end
 end
 

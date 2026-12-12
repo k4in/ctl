@@ -18,7 +18,7 @@ function ns.ShouldPushRoute(reasons)
         return ns.lastRouteRouter ~= nil
     end
     if reasons.step or reasons.manual or reasons.router or reasons.abandon
-        or reasons.plan or reasons.skip or reasons.aside or reasons.login
+        or reasons.plan or reasons.skip or reasons.aside or reasons.visit or reasons.login
         or reasons.rebuild or reasons.advance or reasons.handoff then
         return true
     end

@@ -154,6 +154,7 @@ function ns.CharDB()
             ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {}, picked = {},
             autoTrack = true,
             navigating = false, guideShown = false,
+            utility = {}, custom = {}, customSeq = 1,
         }
     end
     local db = ClearTheLogCharDB
@@ -172,6 +173,9 @@ function ns.CharDB()
     if type(db.aside) ~= "table" then db.aside = {} end
     if type(db.acceptOnly) ~= "table" then db.acceptOnly = {} end
     if type(db.picked) ~= "table" then db.picked = {} end
+    if type(db.utility) ~= "table" then db.utility = {} end
+    if type(db.custom) ~= "table" then db.custom = {} end
+    if type(db.customSeq) ~= "number" or db.customSeq < 1 then db.customSeq = 1 end
     if type(db.handoff) ~= "table" then db.handoff = {} end
     if db.hideCompleted == nil then db.hideCompleted = true end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
@@ -303,7 +307,7 @@ function ns.SetAllQuests(included)
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
 end
 
--- Every quest and every chain follow-up leaves the guide.
+-- Quests, utility stops, and custom steps leave the guide.
 function ns.ResetGuide()
     if not ns.ready then return end
     local db = ns.CharDB()
@@ -346,9 +350,84 @@ function ns.ResetGuide()
     end
     db.acceptOnly = {}
     db.picked = {}
+    db.utility = {}
+    db.custom = {}
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
+end
+
+local function clearVisitSkip(key)
+    local skipped = ns.CharDB().skipped
+    if type(skipped) == "table" and type(key) == "string" then
+        skipped["visit\031" .. key] = nil
+    end
+end
+
+function ns.UtilitySelected(key)
+    local utility = ns.CharDB().utility
+    return type(utility) == "table" and utility[key] == true
+end
+
+function ns.SetUtility(key, enabled, reason)
+    if type(key) ~= "string" or key == "" then return end
+    local utility = ns.CharDB().utility
+    if enabled then
+        utility[key] = true
+    else
+        utility[key] = nil
+        clearVisitSkip(key)
+    end
+    if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
+end
+
+local function customText(text)
+    if type(text) ~= "string" then return nil end
+    text = text:match("^%s*(.-)%s*$") or ""
+    if text == "" then return nil end
+    if #text > 80 then text = text:sub(1, 80) end
+    return text
+end
+
+local function customPoint(areaId, x, y)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if type(x) ~= "number" or type(y) ~= "number" then return nil end
+    if x < 0 or x > 100 or y < 0 or y > 100 then return nil end
+    return true
+end
+
+function ns.AddCustom(areaId, x, y, text)
+    if not customPoint(areaId, x, y) then return nil end
+    text = customText(text)
+    if not text then return nil end
+    local db = ns.CharDB()
+    local id = db.customSeq
+    db.customSeq = id + 1
+    db.custom[id] = { areaId = areaId, x = x, y = y, text = text }
+    if ns.RequestRefresh then ns.RequestRefresh("manual") end
+    return id
+end
+
+function ns.UpdateCustom(id, areaId, x, y, text)
+    if type(id) ~= "number" then return false end
+    if not customPoint(areaId, x, y) then return false end
+    text = customText(text)
+    if not text then return false end
+    local custom = ns.CharDB().custom
+    if type(custom[id]) ~= "table" then return false end
+    custom[id] = { areaId = areaId, x = x, y = y, text = text }
+    if ns.RequestRefresh then ns.RequestRefresh("manual") end
+    return true
+end
+
+function ns.RemoveCustom(id, reason)
+    if type(id) ~= "number" then return false end
+    local custom = ns.CharDB().custom
+    if type(custom[id]) ~= "table" then return false end
+    custom[id] = nil
+    clearVisitSkip("custom:" .. id)
+    if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
+    return true
 end
 
 function ns.SetChainEnabled(questId, enabled)
@@ -549,7 +628,7 @@ end
 local pending = {}
 local IMMEDIATE = {
     manual = true, router = true, step = true, open = true, draw = true,
-    plan = true, skip = true, aside = true,
+    plan = true, skip = true, aside = true, visit = true,
 }
 
 local function combatLocked()
@@ -961,7 +1040,7 @@ end
 -- already a step, when auto-add is on and that quest is included.
 -- Finishing a step never does. A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
-    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside then
+    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
         return true
     end
     if reasons.accept and ns.CharDB().autoTrack == true then
@@ -1138,6 +1217,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "PLAYER_LOGIN" then
         ns.OpenDatabase()
         ns.RestoreGuide()
+        if ns.StartPlaces then ns.StartPlaces() end
         if ns.StartQuestCopies then
             ns.StartQuestCopies(function()
                 if ns.StartCatalog then ns.StartCatalog() end

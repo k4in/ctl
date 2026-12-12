@@ -1,6 +1,9 @@
 local _, ns = ...
 
 function ns.StepKey(stop)
+    if type(stop) == "table" and stop.kind == "visit" and type(stop.visitKey) == "string" then
+        return "visit\031" .. stop.visitKey
+    end
     local text = type(stop.text) == "string" and stop.text or ""
     text = text:lower()
     text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -418,7 +421,7 @@ end
 
 function ns.WorkSeconds(stop)
     if type(stop) ~= "table" or stop.skipped then return 0 end
-    if stop.kind == "accept" or stop.kind == "turnin" then return 15 end
+    if stop.kind == "accept" or stop.kind == "turnin" or stop.kind == "visit" then return 15 end
     if stop.kind ~= "objective" then return 0 end
     local units = remainingUnits(stop)
     if stop.icon == "loot" and type(ns.AverageDropRate) == "function" then
@@ -1353,6 +1356,10 @@ function ns.ChoosePlaces(steps, player, cost, pinKey)
             stop.y = place.y
             changed = true
         end
+        if place and stop.visitKey == "auction" and type(ns.ZoneName) == "function" then
+            local zone = ns.ZoneName(stop.areaId)
+            if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then stop.text = zone end
+        end
         chosen = cameFrom[index][chosen]
     end
     return changed
@@ -1697,6 +1704,13 @@ function ns.BuildPlan(rows, player)
                     end
                 end
             end
+        end
+    end
+
+    if type(ns.VisitStops) == "function" then
+        local extra = ns.VisitStops(player)
+        if type(extra) == "table" then
+            for _, stop in ipairs(extra) do stops[#stops + 1] = stop end
         end
     end
 
