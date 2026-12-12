@@ -610,6 +610,8 @@ function ns.TourNeighbors(count, zoneOf, rank)
 end
 
 -- Open tour. `first` stays at the start when the player pinned a step.
+-- options.last stays at the end when a guide end is set, and the search aims at it.
+-- Without options.last the search is the same open tour as before.
 -- cost(fromIndex, toIndex) uses 0 for the player. ready(index, seen) is precedence.
 -- options.thorough keeps searching past the first local improvement. A log of
 -- 40-80 steps is the normal case, and a dozen reversals stop well short of a short route.
@@ -618,6 +620,15 @@ function ns.TourOrder(count, cost, ready, first, options)
     local thorough = type(options) == "table" and options.thorough or false
     local neighbors = type(options) == "table" and options.neighbors or nil
     local group = type(options) == "table" and options.group or nil
+    local fixedEnd
+    if type(options) == "table" and type(options.last) == "number" then
+        local candidate = options.last
+        if candidate >= 1 and candidate <= count and candidate % 1 == 0 and count > 1 then
+            fixedEnd = candidate
+        end
+    end
+    if first == fixedEnd then first = nil end
+    local endLock = fixedEnd and 1 or 0
     local member
     if type(neighbors) == "table" then
         member = {}
@@ -638,10 +649,12 @@ function ns.TourOrder(count, cost, ready, first, options)
     local function nearest()
         local order, seen = {}, {}
         local from, start = 0, 1
+        local limit = count - endLock
+        if fixedEnd then seen[fixedEnd] = true end
         if first then
             order[1], seen[first], from, start = first, true, first, 2
         end
-        for step = start, count do
+        for step = start, limit do
             local best, bestCost
             local function consider(to, restricted)
                 if seen[to] or not ready(to, seen) then return end
@@ -667,6 +680,7 @@ function ns.TourOrder(count, cost, ready, first, options)
             if not best then break end
             order[step], seen[best], from = best, true, best
         end
+        if fixedEnd then order[#order + 1] = fixedEnd end
         return order
     end
 
@@ -706,7 +720,12 @@ function ns.TourOrder(count, cost, ready, first, options)
             return ready(index, scratch)
         end
         local function solve(from, remaining)
-            if remaining == 0 then return 0 end
+            if remaining == 0 then
+                if not fixedEnd then return 0 end
+                local leg = cost(from, fixedEnd)
+                if leg == nil then return math.huge end
+                return leg
+            end
             local states = memo[remaining]
             if not states then
                 states = {}
@@ -715,7 +734,7 @@ function ns.TourOrder(count, cost, ready, first, options)
             if states[from] then return states[from].seconds end
             local best, nextStop = math.huge, nil
             for to = 1, count do
-                if math.floor(remaining / bits[to]) % 2 >= 1 and allowed(to, remaining) then
+                if to ~= fixedEnd and math.floor(remaining / bits[to]) % 2 >= 1 and allowed(to, remaining) then
                     local leg = cost(from, to)
                     if leg ~= nil then
                         local seconds = leg + solve(to, remaining - bits[to])
@@ -727,27 +746,29 @@ function ns.TourOrder(count, cost, ready, first, options)
             return best
         end
         local remaining = 2 ^ count - 1
+        if fixedEnd then remaining = remaining - bits[fixedEnd] end
         local best = solve(0, remaining)
         if best == math.huge or (fallback and total(fallback) <= best) then
             return fallback
         end
         local order, from = {}, 0
-        for index = 1, count do
+        for index = 1, count - endLock do
             local row = memo[remaining] and memo[remaining][from]
             local to = row and row.nextStop
             if not to then return fallback end
             order[index], remaining, from = to, remaining - bits[to], to
         end
+        if fixedEnd then order[#order + 1] = fixedEnd end
         return order
     end
 
     local function improve(order, locked)
         local left, right, saving
-        for i = locked + 1, #order - 1 do
+        for i = locked + 1, #order - 1 - endLock do
             local before, head = order[i - 1] or 0, order[i]
             local oldEnter = legCost(before, head)
             local forward, backward, broken = 0, 0, false
-            for j = i + 1, #order do
+            for j = i + 1, #order - endLock do
                 if broken then break end
                 local previous, last, after = order[j - 1], order[j], order[j + 1]
                 local reverse = cost(last, previous)
@@ -845,7 +866,7 @@ function ns.TourOrder(count, cost, ready, first, options)
         end
         if first then place(first, 1) end
         local guard = 0
-        while #built < count and guard <= count do
+        while #built < count - endLock and guard <= count do
             guard = guard + 1
             local bestNode, bestAt, bestDelta
             local function try(node, restricted)
@@ -871,7 +892,7 @@ function ns.TourOrder(count, cost, ready, first, options)
             end
             local pending = false
             for node = 1, count do
-                if not seen[node] and ready(node, seen) then
+                if node ~= fixedEnd and not seen[node] and ready(node, seen) then
                     pending = true
                     if neighbors and not try(node, true) then try(node, false) end
                     if not neighbors then try(node, false) end
@@ -881,13 +902,14 @@ function ns.TourOrder(count, cost, ready, first, options)
                 place(bestNode, bestAt)
             elseif pending or guard > 0 then
                 for node = 1, count do
-                    if not seen[node] then
+                    if node ~= fixedEnd and not seen[node] then
                         place(node, #built + 1)
                         break
                     end
                 end
             end
         end
+        if fixedEnd and not seen[fixedEnd] then place(fixedEnd, #built + 1) end
         if not usable(built) then return nil end
         return built
     end
@@ -899,8 +921,9 @@ function ns.TourOrder(count, cost, ready, first, options)
         if first then
             built[1], seen[first], from = first, true, first
         end
+        if fixedEnd then seen[fixedEnd] = true end
         local guard = 0
-        while #built < count and guard < count * 2 do
+        while #built < count - endLock and guard < count * 2 do
             guard = guard + 1
             local pool = {}
             for node = 1, count do
@@ -950,6 +973,7 @@ function ns.TourOrder(count, cost, ready, first, options)
                 end
             end
         end
+        if fixedEnd then built[#built + 1] = fixedEnd end
         if not usable(built) then return nil end
         return built
     end
@@ -958,10 +982,11 @@ function ns.TourOrder(count, cost, ready, first, options)
         local span = 5
         local bestGain, bestOrder
         local base = total(list)
-        for i = locked + 1, #list - 1 do
-            local last = i + span - 1
-            if last > #list then last = #list end
-            for j = i + 1, last do
+        local endAt = #list - endLock
+        for i = locked + 1, endAt - 1 do
+            local windowEnd = i + span - 1
+            if windowEnd > endAt then windowEnd = endAt end
+            for j = i + 1, windowEnd do
                 local before, head = list[i - 1] or 0, list[i]
                 local tail, after = list[j], list[j + 1]
                 if (not member or linked(before, tail)) and (not after or not member or linked(head, after)) then
@@ -980,8 +1005,9 @@ function ns.TourOrder(count, cost, ready, first, options)
     local function relocate(list)
         local base = total(list)
         local bestGain, bestOrder
+        local endAt = #list - endLock
         for length = 1, 3 do
-            for i = locked + 1, #list - length + 1 do
+            for i = locked + 1, endAt - length + 1 do
                 if i % 12 == 0 then breathe() end
                 local j = i + length - 1
                 local shrunk = {}
@@ -990,7 +1016,7 @@ function ns.TourOrder(count, cost, ready, first, options)
                 local head, tail = list[i], list[j]
                 local before = list[i - 1] or 0
                 local after = list[j + 1]
-                for at = locked + 1, #shrunk + 1 do
+                for at = locked + 1, #shrunk + 1 - endLock do
                     if at ~= i then
                         local left = at == 1 and 0 or shrunk[at - 1]
                         local right = shrunk[at]
@@ -1043,18 +1069,18 @@ function ns.TourOrder(count, cost, ready, first, options)
         local guard = 0
         while moved < 3 and guard < count * 2 do
             guard = guard + 1
-            local span = count - locked
+            local span = count - locked - endLock
             if span < 1 then break end
             local pos = locked + 1 + (salt * 13 + guard * 5) % span
-            if pos > count then pos = count end
+            if pos > count - endLock then pos = count - endLock end
             local shrunk = {}
             for index = 1, count do
                 if index ~= pos then shrunk[#shrunk + 1] = current[index] end
             end
-            local room = #shrunk - locked
+            local room = #shrunk - locked - endLock
             if room < 1 then room = 1 end
             local dest = locked + 1 + (salt * 3 + pos * 7) % room
-            if dest > #shrunk + 1 then dest = #shrunk + 1 end
+            if dest > #shrunk + 1 - endLock then dest = #shrunk + 1 - endLock end
             local node = current[pos]
             local candidate = {}
             local cursor = 0
@@ -1099,14 +1125,14 @@ end
 -- Shortest travel order that still turns a quest in after its objectives and
 -- accepts a follow-up before that follow-up's own steps. Steps without a point
 -- stay attached to their quest and do not pull the tour.
-function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw)
+function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     player = player or {}
     cost = cost or function(fromStop, toStop)
         return ns.CheapTravel(player, fromStop, toStop)
     end
     if not raw then
         local free, parked, aside = ns.SplitHeld(stops)
-        local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true)
+        local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true, true)
         if type(ordered) ~= "table" then ordered = {} end
         if type(ns.GuideEnd) == "function" then
             ns.PlaceGuideEnd(ordered, ns.GuideEnd())
@@ -1192,6 +1218,19 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw)
             if ns.StepKey(stop) == pinKey then first = index break end
         end
     end
+    local fixedEnd
+    if lockEnd and type(ns.GuideEnd) == "function" then
+        local key = ns.GuideEnd()
+        if type(key) == "string" and key ~= "" then
+            for index, stop in ipairs(geo) do
+                if stop.visitKey == key then
+                    fixedEnd = index
+                    break
+                end
+            end
+        end
+    end
+    if first == fixedEnd then first = nil end
 
     local function indexCost(from, to)
         return cost(from > 0 and geo[from] or nil, geo[to])
@@ -1262,6 +1301,10 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw)
             neighbors = ns.TourNeighbors(#geo, zoneOf, rank)
         end
         search = { thorough = true, group = group, neighbors = neighbors }
+    end
+    if fixedEnd then
+        search = search or {}
+        search.last = fixedEnd
     end
 
     local indexes = ns.TourOrder(#geo, indexCost, ready, first, search)
