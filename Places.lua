@@ -96,6 +96,20 @@ function ns.ParentArea(areaId)
     return areaId
 end
 
+-- The custom-zone entry for where the player is. Subzones use the parent zone. Nil when that zone is not in the picker.
+function ns.ListedZone(areaId, groups)
+    local parent = ns.ParentArea(areaId)
+    if type(parent) ~= "number" or type(groups) ~= "table" then return nil end
+    for _, group in ipairs(groups) do
+        if type(group) == "table" then
+            for _, zone in ipairs(group.zones or {}) do
+                if type(zone) == "table" and zone.areaId == parent then return parent end
+            end
+        end
+    end
+    return nil
+end
+
 -- Classic continent maps are 1415 and 1414. Some clients use 13 and 12 for the same continents.
 local EASTERN_CONTINENT = { [1415] = true, [13] = true }
 local KALIMDOR_CONTINENT = { [1414] = true, [12] = true }

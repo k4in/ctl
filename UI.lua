@@ -1648,6 +1648,25 @@ local function paintCustomForm()
     customCancel:SetShown(customEditId ~= nil)
 end
 
+function customZoneSelect.ApplyPlayerZone(self)
+    if self.zoneTouched or customEditId then return end
+    if type(ns.PlayerLocation) ~= "function" or type(ns.ListedZone) ~= "function" then return end
+    if type(ns.CustomZoneGroups) ~= "function" then return end
+    local location = ns.PlayerLocation()
+    local areaId = type(location) == "table" and location.areaId or nil
+    if type(areaId) ~= "number" then return end
+    local listed = ns.ListedZone(areaId, ns.CustomZoneGroups())
+    if type(listed) ~= "number" or listed == customAreaId then return end
+    customAreaId = listed
+end
+
+customPage:RegisterEvent("ZONE_CHANGED")
+customPage:RegisterEvent("ZONE_CHANGED_INDOORS")
+customPage:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+customPage:SetScript("OnEvent", function()
+    if customPage:IsShown() and ns.RenderCustom then ns.RenderCustom() end
+end)
+
 local function clearCustomEdit()
     customEditId = nil
     customX:SetText("")
@@ -1662,6 +1681,7 @@ local function editCustom(id)
     local entry = db and type(db.custom) == "table" and db.custom[id] or nil
     if type(entry) ~= "table" then return end
     customEditId = id
+    customZoneSelect.zoneTouched = true
     customAreaId = entry.areaId
     customX:SetText(formatCoord(entry.x))
     customY:SetText(formatCoord(entry.y))
@@ -1698,6 +1718,7 @@ local function commitCustom()
         customStatus:SetText("That step could not be saved.")
         return
     end
+    customZoneSelect.zoneTouched = true
     customEditId = nil
     customX:SetText("")
     customY:SetText("")
@@ -2913,12 +2934,14 @@ function selectUi.fillZones(root)
                     sub:CreateRadio(name, function()
                         return zone.areaId == customAreaId
                     end, function()
+                        customZoneSelect.zoneTouched = true
                         customAreaId = zone.areaId
                         customStatus:SetText("")
                         paintCustomForm()
                     end)
                 elseif type(sub.CreateButton) == "function" then
                     sub:CreateButton(name, function()
+                        customZoneSelect.zoneTouched = true
                         customAreaId = zone.areaId
                         customStatus:SetText("")
                         paintCustomForm()
@@ -2955,6 +2978,7 @@ function selectUi.openClassic(anchor)
                 info.text = zone.name or "Zone"
                 info.checked = zone.areaId == customAreaId
                 info.func = function()
+                    customZoneSelect.zoneTouched = true
                     customAreaId = zone.areaId
                     customStatus:SetText("")
                     paintCustomForm()
@@ -3124,6 +3148,7 @@ function ns.RenderCustom()
             customEditId = nil
         end
     end
+    customZoneSelect:ApplyPlayerZone()
     paintCustomForm()
     local child = customScroll.child
     local y, lines, steps = 0, 0, 0
