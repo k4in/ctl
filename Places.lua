@@ -429,6 +429,48 @@ function ns.UtilityMenu(query)
             addMenu(name .. " trainers", "prof:", present(catalog.prof[skill]), visitTip)
         end
     end
+    local function dungeonRows()
+        local rows = {}
+        if type(ns.DungeonEntrances) ~= "function" then return rows end
+        for _, entry in ipairs(ns.DungeonEntrances()) do
+            local parent = entry.parentArea
+            if type(ns.ParentArea) == "function" then parent = ns.ParentArea(parent) or parent end
+            local zone = areaLabel(parent, nil)
+            local matched = true
+            if type(query) == "string" and query ~= "" and type(ns.CatalogMatch) == "function" then
+                matched = ns.CatalogMatch(query, { entry.name, zone }, { entry.dungeonId }, zone)
+            end
+            local place = type(entry.places) == "table" and entry.places[1] or nil
+            if matched and type(place) == "table" then
+                rows[#rows + 1] = {
+                    npcId = entry.dungeonId,
+                    name = entry.name,
+                    areaId = parent,
+                    zone = zone,
+                    x = place.x,
+                    y = place.y,
+                }
+            end
+        end
+        local counts = {}
+        for _, row in ipairs(rows) do
+            local key = (row.name or "") .. "\031" .. (row.zone or "")
+            counts[key] = (counts[key] or 0) + 1
+        end
+        for _, row in ipairs(rows) do
+            local key = (row.name or "") .. "\031" .. (row.zone or "")
+            if (counts[key] or 0) > 1 and type(row.x) == "number" and type(row.y) == "number" then
+                local function trim(number)
+                    local text = string.format("%.2f", number)
+                    return (text:gsub("0+$", ""):gsub("%.$", ""))
+                end
+                row.name = string.format("%s (%s, %s)", row.name, trim(row.x), trim(row.y))
+            end
+        end
+        return rows
+    end
+    addMenu("Dungeon entrances", "dungeon:", ns.GroupByRegion(dungeonRows()),
+        "The stop leaves the guide when you reach the entrance. You can add it again afterwards.")
     return menu
 end
 
@@ -456,27 +498,50 @@ function ns.VisitStops(player)
     local stops = {}
     local db = type(ns.CharDB) == "function" and ns.CharDB() or nil
     local utility = db and db.utility or nil
+    local dungeonById
+    local function dungeonEntry(id)
+        if not dungeonById then
+            dungeonById = {}
+            if type(ns.DungeonEntrances) == "function" then
+                for _, door in ipairs(ns.DungeonEntrances()) do
+                    if type(door) == "table" then dungeonById[door.dungeonId] = door end
+                end
+            end
+        end
+        return dungeonById[id]
+    end
     if type(utility) == "table" then
         for key, on in pairs(utility) do
             if on == true and type(key) == "string" and key ~= "auction" then
                 local kind, idText = key:match("^(%a+):(%d+)$")
                 local npcId = tonumber(idText)
-                local entry
-                if kind == "flight" then entry = findEntry(catalog.flight, npcId)
-                elseif kind == "class" then entry = findEntry(catalog.class, npcId)
-                elseif kind == "prof" then
-                    for _, list in pairs(catalog.prof) do
-                        entry = findEntry(list, npcId)
-                        if entry then break end
+                if kind == "dungeon" then
+                    local door = dungeonEntry(npcId)
+                    local places = door and door.places
+                    local place = type(places) == "table" and places[1] or nil
+                    if type(place) == "table" then
+                        local stop = visitStop(key, "Dungeon", door.name, place.areaId, place.x, place.y, nil)
+                        if #places >= 2 then stop.places = places end
+                        stops[#stops + 1] = stop
                     end
-                end
-                if entry then
-                    local category = "Visit"
-                    if kind == "flight" then category = "Flight master"
-                    elseif kind == "class" then category = "Class trainer"
-                    elseif entry.skill then category = (PROF_NAME[entry.skill] or "Profession") .. " trainer"
+                else
+                    local entry
+                    if kind == "flight" then entry = findEntry(catalog.flight, npcId)
+                    elseif kind == "class" then entry = findEntry(catalog.class, npcId)
+                    elseif kind == "prof" then
+                        for _, list in pairs(catalog.prof) do
+                            entry = findEntry(list, npcId)
+                            if entry then break end
+                        end
                     end
-                    stops[#stops + 1] = visitStop(key, category, entry.name, entry.areaId, entry.x, entry.y, npcId)
+                    if entry then
+                        local category = "Visit"
+                        if kind == "flight" then category = "Flight master"
+                        elseif kind == "class" then category = "Class trainer"
+                        elseif entry.skill then category = (PROF_NAME[entry.skill] or "Profession") .. " trainer"
+                        end
+                        stops[#stops + 1] = visitStop(key, category, entry.name, entry.areaId, entry.x, entry.y, npcId)
+                    end
                 end
             end
         end
@@ -525,6 +590,12 @@ function ns.VisitStops(player)
                 stop.customId = id
                 stops[#stops + 1] = stop
             end
+        end
+    end
+    local endKey = type(ns.GuideEnd) == "function" and ns.GuideEnd() or nil
+    if type(endKey) == "string" then
+        for _, stop in ipairs(stops) do
+            if stop.visitKey == endKey then stop.guideEnd = true end
         end
     end
     return stops

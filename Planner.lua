@@ -16,6 +16,31 @@ function ns.StepKey(stop)
     return tostring(stop.questId or 0) .. "\031" .. tostring(stop.kind or "") .. "\031" .. text
 end
 
+-- The chosen visit stays the last active stop. Skipped and parked steps stay behind it.
+function ns.PlaceGuideEnd(stops, key)
+    if type(stops) ~= "table" or type(key) ~= "string" or key == "" then return end
+    local found
+    for index, stop in ipairs(stops) do
+        if type(stop) == "table" and stop.visitKey == key and not stop.skipped and not stop.parked and not stop.aside then
+            stop.guideEnd = true
+            found = index
+            break
+        end
+    end
+    if not found then return end
+    local destination = #stops + 1
+    for index, stop in ipairs(stops) do
+        if type(stop) == "table" and (stop.parked or stop.aside or stop.skipped) then
+            destination = index
+            break
+        end
+    end
+    if found < destination then destination = destination - 1 end
+    if found == destination then return end
+    local stop = table.remove(stops, found)
+    table.insert(stops, destination, stop)
+end
+
 function ns.PromoteStep(steps, key)
     if type(steps) ~= "table" or type(key) ~= "string" then return end
     for index, stop in ipairs(steps) do
@@ -143,7 +168,11 @@ function ns.ApplySkips(ordered)
         stop.parked = nil
         result[#result + 1] = stop
     end
-    return ns.FitQuestLog(result)
+    result = ns.FitQuestLog(result)
+    if type(ns.GuideEnd) == "function" then
+        ns.PlaceGuideEnd(result, ns.GuideEnd())
+    end
+    return result
 end
 
 -- An accept enters the Blizzard log. A turn-in leaves it. Travel order stays,
@@ -1079,6 +1108,9 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw)
         local free, parked, aside = ns.SplitHeld(stops)
         local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true)
         if type(ordered) ~= "table" then ordered = {} end
+        if type(ns.GuideEnd) == "function" then
+            ns.PlaceGuideEnd(ordered, ns.GuideEnd())
+        end
         if #parked > 0 then
             local tailOrder = ns.OrderStops(parked, nil, player, cost, nil, false, true)
             if type(tailOrder) == "table" then

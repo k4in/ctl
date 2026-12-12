@@ -828,6 +828,7 @@ local function stepCaption(stop, current)
     end
     if stop.kind == "visit" then
         local tag = stop.questName or "Visit"
+        if stop.guideEnd then tag = tag .. " · End" end
         local label = stop.text
         if type(label) ~= "string" or label == "" or label == tag then label = tag end
         return tag, label
@@ -1452,9 +1453,19 @@ local auctionButton = CreateFrame("Button", nil, auctionRow, "UIPanelButtonTempl
 auctionButton:SetSize(140, 22)
 auctionButton:SetPoint("LEFT", 0, 0)
 auctionButton:SetText("Auction House")
+auctionRow.ending = CreateFrame("Button", nil, auctionRow, "UIPanelButtonTemplate")
+auctionRow.ending:SetSize(48, 22)
+auctionRow.ending:SetPoint("RIGHT", 0, 0)
+auctionRow.ending:SetText("End")
+if auctionRow.ending.SetMotionScriptsWhileDisabled then auctionRow.ending:SetMotionScriptsWhileDisabled(true) end
+bindTip(auctionRow.ending, "End of the guide", "Makes this the last stop in the guide. Only one stop can be the end.")
+auctionRow.ending:SetScript("OnClick", function()
+    if not (ns.UtilitySelected and ns.UtilitySelected("auction")) then return end
+    if ns.ToggleGuideEnd then ns.ToggleGuideEnd("auction") end
+end)
 local auctionStatus = auctionRow:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 auctionStatus:SetPoint("LEFT", auctionButton, "RIGHT", 10, 0)
-auctionStatus:SetPoint("RIGHT", auctionRow, "RIGHT", 0, 0)
+auctionStatus:SetPoint("RIGHT", auctionRow.ending, "LEFT", -8, 0)
 auctionStatus:SetJustifyH("LEFT")
 clip(auctionStatus)
 auctionRow:EnableMouse(true)
@@ -2527,6 +2538,21 @@ local function actionRow(parent)
         GameTooltip:Show()
     end)
     row.remove:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row.ending = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.ending:SetSize(48, 18)
+    row.ending:SetText("End")
+    smallText(row.ending)
+    row.ending:SetScript("OnClick", function()
+        if silent or type(row.visitKey) ~= "string" or not ns.ToggleGuideEnd then return end
+        ns.ToggleGuideEnd(row.visitKey)
+    end)
+    row.ending:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("End of the guide", 1, 0.82, 0)
+        GameTooltip:AddLine("Makes this the last stop in the guide. Only one stop can be the end.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    row.ending:SetScript("OnLeave", function() GameTooltip:Hide() end)
     row.edit:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Edit", 1, 0.82, 0)
@@ -2549,20 +2575,31 @@ local function placeAction(pool, used, parent, y, stop, showEdit)
     row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
     row.customId = stop.customId
     row.visitKey = stop.visitKey
+    if type(row.visitKey) ~= "string" and type(stop.customId) == "number" then
+        row.visitKey = "custom:" .. stop.customId
+    end
     row.remove:ClearAllPoints()
     row.remove:SetPoint("RIGHT", -4, 0)
     row.edit:ClearAllPoints()
+    row.ending:ClearAllPoints()
     row.name:ClearAllPoints()
     row.name:SetPoint("LEFT", 12, 0)
+    row.ending:Show()
     if showEdit then
         row.edit:Show()
         row.edit:SetPoint("RIGHT", row.remove, "LEFT", -4, 0)
-        row.name:SetPoint("RIGHT", row.edit, "LEFT", -6, 0)
+        row.ending:SetPoint("RIGHT", row.edit, "LEFT", -4, 0)
     else
         row.edit:Hide()
-        row.name:SetPoint("RIGHT", row.remove, "LEFT", -6, 0)
+        row.ending:SetPoint("RIGHT", row.remove, "LEFT", -4, 0)
     end
-    row.name:SetText(stop.label or stop.text or "Visit")
+    row.name:SetPoint("RIGHT", row.ending, "LEFT", -6, 0)
+    local ending = type(ns.GuideEnd) == "function" and ns.GuideEnd() == row.visitKey
+    local endFont = row.ending.GetFontString and row.ending:GetFontString() or nil
+    if endFont then endFont:SetTextColor(1, ending and 0.82 or 1, ending and 0 or 1) end
+    local label = stop.label or stop.text or "Visit"
+    if ending then label = label .. "  |cffffd100end|r" end
+    row.name:SetText(label)
     row:Show()
     return used, y + 26
 end
@@ -2700,6 +2737,7 @@ local function visitBuckets(stops)
     local function rank(name)
         if name == "Flight master" then return 1 end
         if name == "Class trainer" then return 2 end
+        if name == "Dungeon" then return 8 end
         if name == "Auction House" then return 9 end
         return 3
     end
@@ -3091,6 +3129,13 @@ function ns.RenderUtility()
         auctionStatus:SetText("Step not in guide")
         auctionStatus:SetTextColor(0.92, 0.28, 0.24)
     end
+    auctionRow.ending:SetEnabled(inGuide and true or false)
+    local endingFont = auctionRow.ending.GetFontString and auctionRow.ending:GetFontString() or nil
+    if endingFont then
+        endingFont:SetFontObject("GameFontHighlightSmall")
+        local auctionEnd = type(ns.GuideEnd) == "function" and ns.GuideEnd() == "auction"
+        endingFont:SetTextColor(1, auctionEnd and 0.82 or 1, auctionEnd and 0 or 1)
+    end
     utilityScroll:ClearAllPoints()
     utilityScroll:SetPoint("TOPLEFT", 0, showAuction and -76 or -46)
     utilityScroll:SetPoint("BOTTOMRIGHT", -18, 0)
@@ -3098,41 +3143,41 @@ function ns.RenderUtility()
     local child = utilityScroll.child
     local y, used = 0, 0
     utilityEmpty:Hide()
-    if not menu or not menu.ready then
+    local reading = not menu or not menu.ready
+    if reading then
         utilityEmpty:SetText("Reading townsfolk…")
         utilityEmpty:Show()
         y = 24
-    else
-        for _, entry in ipairs(menu.menus or {}) do
-            local title = entry.title or "Visits"
-            local groups = entry.groups
-            local prefix = entry.keyPrefix or ""
-            local tip = entry.tip
-            used = used + 1
-            local button = utilitySelects[used]
-            if not button then
-                button = selectUi.new(child)
-                utilitySelects[used] = button
-            end
-            button.menuKind = "utility"
-            button.keyPrefix = prefix
-            button.groups = groups
-            button.fill = function(root)
-                if root then selectUi.fillUtility(root, groups, prefix, tip) end
-            end
-            button:ClearAllPoints()
-            button:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
-            button:SetPoint("RIGHT", child, "RIGHT", -8, 0)
-            button:SetHeight(26)
-            selectUi.label(button, title)
-            button:Show()
-            y = y + 32
+    end
+    for _, entry in ipairs(menu and menu.menus or {}) do
+        local title = entry.title or "Visits"
+        local groups = entry.groups
+        local prefix = entry.keyPrefix or ""
+        local tip = entry.tip
+        used = used + 1
+        local button = utilitySelects[used]
+        if not button then
+            button = selectUi.new(child)
+            utilitySelects[used] = button
         end
-        if used == 0 and not showAuction then
-            utilityEmpty:SetText(searching and "No stops match." or "No matching townsfolk for this character.")
-            utilityEmpty:Show()
-            y = 24
+        button.menuKind = "utility"
+        button.keyPrefix = prefix
+        button.groups = groups
+        button.fill = function(root)
+            if root then selectUi.fillUtility(root, groups, prefix, tip) end
         end
+        button:ClearAllPoints()
+        button:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
+        button:SetPoint("RIGHT", child, "RIGHT", -8, 0)
+        button:SetHeight(26)
+        selectUi.label(button, title)
+        button:Show()
+        y = y + 32
+    end
+    if used == 0 and not showAuction and not reading then
+        utilityEmpty:SetText(searching and "No stops match." or "No matching townsfolk for this character.")
+        utilityEmpty:Show()
+        y = 24
     end
     hideRest(utilitySelects, used)
     fit(utilityScroll, math.max(y, 1))

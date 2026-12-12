@@ -154,7 +154,7 @@ function ns.CharDB()
             ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {}, picked = {},
             autoTrack = true,
             navigating = false, guideShown = false,
-            utility = {}, custom = {}, customSeq = 1,
+            utility = {}, custom = {}, customSeq = 1, guideEnd = nil,
         }
     end
     local db = ClearTheLogCharDB
@@ -176,6 +176,7 @@ function ns.CharDB()
     if type(db.utility) ~= "table" then db.utility = {} end
     if type(db.custom) ~= "table" then db.custom = {} end
     if type(db.customSeq) ~= "number" or db.customSeq < 1 then db.customSeq = 1 end
+    if type(db.guideEnd) ~= "string" or db.guideEnd == "" then db.guideEnd = nil end
     if type(db.handoff) ~= "table" then db.handoff = {} end
     if db.hideCompleted == nil then db.hideCompleted = true end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
@@ -352,6 +353,7 @@ function ns.ResetGuide()
     db.picked = {}
     db.utility = {}
     db.custom = {}
+    db.guideEnd = nil
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -371,14 +373,58 @@ end
 
 function ns.SetUtility(key, enabled, reason)
     if type(key) ~= "string" or key == "" then return end
-    local utility = ns.CharDB().utility
+    local db = ns.CharDB()
+    local utility = db.utility
     if enabled then
         utility[key] = true
     else
         utility[key] = nil
         clearVisitSkip(key)
+        if db.guideEnd == key then db.guideEnd = nil end
     end
     if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
+end
+
+local function visitInGuide(key)
+    if type(key) ~= "string" or key == "" then return false end
+    local db = ns.CharDB()
+    local customId = tonumber(key:match("^custom:(%d+)$"))
+    if customId then
+        return type(db.custom) == "table" and type(db.custom[customId]) == "table"
+    end
+    return type(db.utility) == "table" and db.utility[key] == true
+end
+
+function ns.GuideEnd()
+    if not ns.ready then return nil end
+    local db = ns.CharDB()
+    local key = db.guideEnd
+    if type(key) ~= "string" or not visitInGuide(key) then
+        db.guideEnd = nil
+        return nil
+    end
+    return key
+end
+
+function ns.SetGuideEnd(key)
+    if not ns.ready then return end
+    local db = ns.CharDB()
+    if key == nil or key == false or key == "" then
+        db.guideEnd = nil
+    elseif type(key) == "string" and visitInGuide(key) then
+        db.guideEnd = key
+    else
+        return
+    end
+    if ns.RequestRefresh then ns.RequestRefresh("manual") end
+end
+
+function ns.ToggleGuideEnd(key)
+    if ns.GuideEnd() == key then
+        ns.SetGuideEnd(nil)
+    else
+        ns.SetGuideEnd(key)
+    end
 end
 
 local function customText(text)
@@ -426,6 +472,8 @@ function ns.RemoveCustom(id, reason)
     if type(custom[id]) ~= "table" then return false end
     custom[id] = nil
     clearVisitSkip("custom:" .. id)
+    local db = ns.CharDB()
+    if db.guideEnd == "custom:" .. id then db.guideEnd = nil end
     if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
     return true
 end

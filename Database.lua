@@ -28,10 +28,18 @@ function ns.DBReady()
 end
 
 local dungeonAreas
+local dungeonTable
+
+-- Battlegrounds, the tram, and city portals are in Questie's dungeon table. They are not entrances.
+local SKIP_ENTRANCE = {
+    [2257] = true, [2597] = true, [2917] = true, [2918] = true, [3277] = true,
+    [3358] = true, [5733] = true, [5861] = true, [6298] = true, [6618] = true,
+}
 
 local function loadDungeonAreas(private)
     dungeonAreas = {}
-    local dungeons = private and private.dungeons
+    dungeonTable = private and private.dungeons
+    local dungeons = dungeonTable
     if type(dungeons) ~= "table" then return end
     for areaId, entry in pairs(dungeons) do
         if type(areaId) == "number" and areaId > 0 then dungeonAreas[areaId] = true end
@@ -41,6 +49,61 @@ local function loadDungeonAreas(private)
             end
         end
     end
+end
+
+function ns.ReadDungeonEntrances(source)
+    local found = {}
+    if type(source) ~= "table" then return {} end
+    for areaId, entry in pairs(source) do
+        if type(areaId) == "number" and areaId > 0 and not SKIP_ENTRANCE[areaId] and type(entry) == "table" then
+            local name = entry[1]
+            local places = {}
+            if type(entry[4]) == "table" then
+                for _, spot in ipairs(entry[4]) do
+                    if type(spot) == "table" then
+                        local zone, x, y = spot[1], spot[2], spot[3]
+                        if type(zone) == "number" and zone > 0
+                            and type(x) == "number" and type(y) == "number"
+                            and x >= 0 and x <= 100 and y >= 0 and y <= 100 then
+                            places[#places + 1] = { areaId = zone, x = x, y = y }
+                        end
+                    end
+                end
+            end
+            if type(name) == "string" and name ~= "" and #places > 0 then
+                table.sort(places, function(a, b)
+                    if a.areaId ~= b.areaId then return a.areaId < b.areaId end
+                    if a.x ~= b.x then return a.x < b.x end
+                    return a.y < b.y
+                end)
+                local signature = name
+                for _, place in ipairs(places) do
+                    signature = string.format("%s|%d|%.2f|%.2f", signature, place.areaId, place.x, place.y)
+                end
+                local current = found[signature]
+                if not current or areaId < current.dungeonId then
+                    found[signature] = {
+                        dungeonId = areaId,
+                        name = name,
+                        parentArea = type(entry[3]) == "number" and entry[3] or places[1].areaId,
+                        places = places,
+                    }
+                end
+            end
+        end
+    end
+    local list = {}
+    for _, entry in pairs(found) do list[#list + 1] = entry end
+    table.sort(list, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.dungeonId < b.dungeonId
+    end)
+    return list
+end
+
+function ns.DungeonEntrances()
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    return ns.ReadDungeonEntrances(dungeonTable)
 end
 
 function ns.OpenDatabase()
