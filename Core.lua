@@ -316,24 +316,57 @@ function ns.ResetGuide()
     local function add(id)
         if type(id) == "number" and id > 0 then ids[id] = true end
     end
-    for _, quest in ipairs(ns.lastPlan and ns.lastPlan.quests or {}) do
-        add(quest.id)
-        local chain = quest.chain
-        if type(chain) == "table" and type(chain.ids) == "table" then
-            for _, id in ipairs(chain.ids) do add(id) end
+    local function addChain(id)
+        add(id)
+        if type(ns.ChainInfo) ~= "function" then return end
+        local ok, chain = pcall(ns.ChainInfo, id)
+        if ok and type(chain) == "table" and type(chain.ids) == "table" then
+            for _, member in ipairs(chain.ids) do add(member) end
         end
     end
-    if type(db.tracked) == "table" then
-        for id in pairs(db.tracked) do add(id) end
+    local function addKeys(bucket)
+        if type(bucket) ~= "table" then return end
+        for id in pairs(bucket) do add(id) end
     end
+    if type(ns.ReadLog) == "function" then
+        local rows = ns.ReadLog()
+        if type(rows) == "table" then
+            for _, row in ipairs(rows) do
+                if type(row) == "table" then addChain(row.id) end
+            end
+        end
+    end
+    local plan = ns.lastPlan
+    if type(plan) == "table" then
+        for _, quest in ipairs(plan.quests or {}) do
+            if type(quest) == "table" then
+                addChain(quest.id)
+                local chain = quest.chain
+                if type(chain) == "table" and type(chain.ids) == "table" then
+                    for _, id in ipairs(chain.ids) do add(id) end
+                end
+            end
+        end
+        for _, stop in ipairs(plan.steps or {}) do
+            if type(stop) == "table" then
+                add(stop.questId)
+                add(stop.acceptId)
+            end
+        end
+    end
+    addKeys(db.tracked)
+    addKeys(db.chain)
+    addKeys(db.chainOff)
+    addKeys(db.chainThrough)
+    addKeys(db.acceptOnly)
+    addKeys(db.picked)
+    addKeys(ns.fresh)
+    addKeys(ns.pendingAccepts)
     if type(db.handoff) == "table" then
         for acceptId, fromId in pairs(db.handoff) do
             add(acceptId)
             add(fromId)
         end
-    end
-    if type(db.chain) == "table" then
-        for id in pairs(db.chain) do add(id) end
     end
     for id in pairs(ids) do
         db.tracked[id] = false
@@ -354,6 +387,10 @@ function ns.ResetGuide()
     db.utility = {}
     db.custom = {}
     db.guideEnd = nil
+    -- The accept that put a quest in the route is still pending until the next
+    -- refresh. Leaving it pending makes that refresh check the quest again.
+    ns.fresh = nil
+    ns.pendingAccepts = nil
     ns.routeFrom = nil
     ns.routeOrigin = nil
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
@@ -1152,11 +1189,27 @@ function ns.Refresh(reasons)
     local liveIds = {}
     for _, row in ipairs(rows) do liveIds[row.id] = true end
     ns.liveQuestIds = liveIds
+    -- DecideQuest turns auto-add off for a brand-new accept in this same refresh.
+    -- That quest is not out yet. A quest that was already out, including after
+    -- Reset, must stay out when login reports the accept again.
+    local keptOut = {}
+    local function keepOut(questId)
+        if type(questId) ~= "number" then return end
+        local saved = ns.CharDB()
+        if saved.tracked[questId] == false and saved.decided[questId] == true then
+            keptOut[questId] = true
+        end
+    end
+    for _, row in ipairs(rows) do keepOut(row.id) end
+    if type(accepts) == "table" then
+        for questId in pairs(accepts) do keepOut(questId) end
+    end
     for _, row in ipairs(rows) do ns.DecideQuest(row.id) end
     classifyRemovals(reasons)
     if takeSnapshot(rows) then reasons.objective = true end
     if reasons.removed and not reasons.turnin and not reasons.abandon then reasons.abandon = true end
     eachAccepted(accepts, function(questId)
+        if keptOut[questId] then return end
         if questInPlan(ns.lastPlan, questId) then keepPlannedChain(questId, ns.lastPlan) end
     end)
 
