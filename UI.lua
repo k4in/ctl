@@ -1581,7 +1581,7 @@ questStatus:SetPoint("BOTTOMLEFT", 24, 16)
 questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
 questStatus:SetJustifyH("LEFT")
 
-local function showPlanPage(name)
+local function showPlanPage(name, reread)
     planPage = name
     local log = name == "Log"
     local catalog = name == "Quests"
@@ -1607,6 +1607,12 @@ local function showPlanPage(name)
     end
     if ns.SetCatalogShown then ns.SetCatalogShown(catalog) end
     if catalog and ns.StartCatalog then ns.StartCatalog() end
+    if name == "Log" then
+        if ns.RenderQuests and (ns.lastPlan or ns.lastErr) then
+            ns.RenderQuests(ns.lastPlan, ns.lastErr)
+        end
+        if reread and ns.RequestRefresh then ns.RequestRefresh("log") end
+    end
     if catalog and ns.RenderCatalog then ns.RenderCatalog() end
     if route and ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
     if utility and ns.RenderUtility then ns.RenderUtility() end
@@ -1763,7 +1769,7 @@ for _, tab in ipairs({
     else
         button:SetPoint("TOPLEFT", 24, -40)
     end
-    button:SetScript("OnClick", function() showPlanPage(name) end)
+    button:SetScript("OnClick", function() showPlanPage(name, true) end)
     planTabButtons[#planTabButtons + 1] = button
     previousTab = button
 end
@@ -3261,9 +3267,9 @@ end
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end
     if not quests:IsShown() then return end
-    if planPage == "Log" then
-        ns.RenderQuests(plan, err)
-    elseif planPage == "Current Route" then
+    -- The log list is the live quest log. Keep it current even while another tab is open.
+    ns.RenderQuests(plan, err)
+    if planPage == "Current Route" then
         ns.RenderRoute(plan, err)
     elseif planPage == "Quests" then
         if ns.RenderCatalog then ns.RenderCatalog() end

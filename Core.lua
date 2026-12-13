@@ -727,6 +727,42 @@ local function defer(reasons)
     ns.deferred = deferred
 end
 
+local refreshTicker
+local refreshGeneration = 0
+
+local function firePendingRefresh(generation)
+    if generation ~= refreshGeneration or not ns.refreshPending then return end
+    ns.refreshPending = false
+    if refreshTicker and refreshTicker.Hide then refreshTicker:Hide() end
+    local reasons = pending
+    pending = {}
+    ns.Refresh(reasons)
+end
+
+-- C_Timer can be dropped across a loading screen. The ticker is the backup so a
+-- lost timer cannot leave every later log change unapplied.
+local function armRefreshTicker(generation)
+    if type(CreateFrame) ~= "function" then return end
+    if not refreshTicker then
+        refreshTicker = CreateFrame("Frame")
+        if not refreshTicker or not refreshTicker.SetScript then return end
+        if refreshTicker.Hide then refreshTicker:Hide() end
+        refreshTicker:SetScript("OnUpdate", function(self, elapsed)
+            if self.generation ~= refreshGeneration then
+                if self.Hide then self:Hide() end
+                return
+            end
+            self.wait = (self.wait or 0) + (type(elapsed) == "number" and elapsed or 0)
+            if self.wait < 0.25 then return end
+            self.wait = 0
+            firePendingRefresh(self.generation)
+        end)
+    end
+    refreshTicker.generation = generation
+    refreshTicker.wait = 0
+    if refreshTicker.Show then refreshTicker:Show() end
+end
+
 function ns.RequestRefresh(reason)
     if reason and IMMEDIATE[reason] then
         ns.Refresh({ [reason] = true })
@@ -735,12 +771,15 @@ function ns.RequestRefresh(reason)
     if reason then pending[reason] = true end
     if ns.refreshPending then return end
     ns.refreshPending = true
-    C_Timer.After(0.2, function()
-        ns.refreshPending = false
-        local reasons = pending
-        pending = {}
-        ns.Refresh(reasons)
-    end)
+    refreshGeneration = refreshGeneration + 1
+    local generation = refreshGeneration
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.2, function() firePendingRefresh(generation) end)
+    end
+    armRefreshTicker(generation)
+    if not refreshTicker and not (C_Timer and C_Timer.After) then
+        firePendingRefresh(generation)
+    end
 end
 
 function ns.RouteFrom(index)
