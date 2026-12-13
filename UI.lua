@@ -2435,6 +2435,31 @@ local function routeQuestRow(parent)
     row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
     row.chainLabel:SetWidth(48)
     row.chainLabel:SetJustifyH("RIGHT")
+    row.acceptOnly = CreateFrame("CheckButton", nil, row)
+    row.acceptOnly:SetSize(18, 18)
+    styleCheck(row.acceptOnly)
+    row.acceptOnly:SetScript("OnClick", function(self)
+        if silent or row.acceptOnlyLock then return end
+        local anchor = row.anchor or row.questId
+        if type(anchor) ~= "number" then return end
+        local on = self:GetChecked() and true or false
+        if row.mode == "pick" and type(ns.CatalogSetAcceptOnly) == "function" then
+            ns.CatalogSetAcceptOnly(anchor, on)
+        elseif type(ns.SetAcceptOnly) == "function" then
+            ns.SetAcceptOnly(anchor, on)
+        end
+        if ns.RequestRefresh then ns.RequestRefresh("manual") end
+    end)
+    row.acceptOnly:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Accept only", 1, 0.82, 0)
+        GameTooltip:AddLine("The last quest included is accepted, and its objectives are left out.", 1, 1, 1, true)
+        GameTooltip:AddLine("Quests before that one are still completed. Including a later quest moves this there.", 0.8, 0.8, 0.8, true)
+        GameTooltip:AddLine("If that quest is already in your log, the guide leaves it out until you clear this.", 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    row.acceptOnly:SetScript("OnLeave", hideQuestTip)
+    row.acceptOnly:Hide()
     row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     clip(row.name)
     row.hit = CreateFrame("Button", nil, row)
@@ -2697,24 +2722,28 @@ local function paintQuestBlock(parent, y, headers, rows, members, list, mode)
                 row.chainLabel:SetText(string.format("%d/%d", chain.index, chain.total))
                 row.chainLabel:Show()
                 row.chainLabel:SetTextColor(1, 0.82, 0)
-                row.name:ClearAllPoints()
-                row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-                row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
-                row.hit:ClearAllPoints()
-                row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-                row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-                row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
             else
                 row.expand:Hide()
                 row.chainLabel:Hide()
-                row.name:ClearAllPoints()
-                row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-                row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-                row.hit:ClearAllPoints()
-                row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-                row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-                row.hit:SetPoint("RIGHT", row, "RIGHT", -8, 0)
             end
+            local armed = type(ns.AcceptOnlyArmed) == "function" and ns.AcceptOnlyArmed(anchor) or false
+            row.acceptOnly:ClearAllPoints()
+            row.acceptOnly:Show()
+            row.acceptOnlyLock = true
+            row.acceptOnly:SetChecked(armed and true or false)
+            row.acceptOnlyLock = false
+            if chain then
+                row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -2, 0)
+            else
+                row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+            end
+            row.name:ClearAllPoints()
+            row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+            row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
+            row.hit:ClearAllPoints()
+            row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+            row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+            row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
             local ready = (quest.complete and not quest.pending and mode ~= "pick") and "  |cff40ff40- done -|r" or ""
             local titleColor = (mode ~= "pick" and quest.pending) and CHAIN_ACCEPT or "|cffffffff"
             row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
