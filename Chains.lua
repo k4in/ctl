@@ -61,7 +61,14 @@ local function presentId(classicId, parentId, queryId, sourceId)
     return classicId
 end
 
-function ns.ChainInfo(questId)
+local chainEpoch = 0
+local chainCache = {}
+
+function ns.BumpChainCache()
+    chainEpoch = chainEpoch + 1
+end
+
+local function chainInfoUncached(questId)
     if not ns.QuestExists(questId) then return nil end
     local source = questId
     if type(ns.ChainSourceId) == "function" then
@@ -111,6 +118,17 @@ function ns.ChainInfo(questId)
         nextId = ids[index + 1],
         ids = ids,
     }
+end
+
+function ns.ChainInfo(questId)
+    if type(questId) ~= "number" or type(ns.DBReady) ~= "function" or not ns.DBReady() then
+        return chainInfoUncached(questId)
+    end
+    local slot = chainCache[questId]
+    if slot and slot.epoch == chainEpoch then return slot.chain end
+    local chain = chainInfoUncached(questId)
+    chainCache[questId] = { epoch = chainEpoch, chain = chain }
+    return chain
 end
 
 local function positionOf(ids, questId)

@@ -73,7 +73,7 @@ search:SetScript("OnTextChanged", function(self)
 end)
 local searchHint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 searchHint:SetPoint("LEFT", 6, 0)
-searchHint:SetText("Search")
+searchHint:SetText("At least 3 characters")
 search:SetScript("OnEditFocusGained", function() searchHint:Hide() end)
 search:SetScript("OnEditFocusLost", function()
     searchHint:SetShown(search:GetText() == "")
@@ -696,6 +696,7 @@ function ns.RenderCatalog()
 end
 
 function ns.SetCatalogShown(shown)
+    ns.catalogPageShown = shown and true or false
     search:SetShown(shown)
     searchHint:SetShown(shown and search:GetText() == "")
     zoneCheck:SetShown(shown)

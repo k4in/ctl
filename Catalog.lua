@@ -612,6 +612,7 @@ function ns.RelinkCatalog()
     chainEpoch = chainEpoch + 1
     chainCache = {}
     linksDirty = true
+    if type(ns.InvalidateQuestCache) == "function" then ns.InvalidateQuestCache() end
 end
 
 local function cachedChain(questId)
@@ -724,7 +725,7 @@ function ns.StartCatalog()
                     else
                         linkedEpoch = chainEpoch
                     end
-                    if type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
+                    if ns.catalogPageShown and type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
                     return
                 end
                 linkRecord(records[cursor])
@@ -735,7 +736,7 @@ function ns.StartCatalog()
         local total = #ids + #records
         local done = phase == "read" and (cursor - 1) or (#ids + cursor - 1)
         ns.catalogProgress = total > 0 and (done / total) or 0
-        if type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
+        if ns.catalogPageShown and type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
     end)
 end
 

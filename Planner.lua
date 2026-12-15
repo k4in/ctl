@@ -1,9 +1,11 @@
 local _, ns = ...
 
 function ns.StepKey(stop)
+    if type(stop) == "table" and type(stop.stepKey) == "string" then return stop.stepKey end
+    local key
     if type(stop) == "table" and stop.kind == "visit" and type(stop.visitKey) == "string" then
-        return "visit\031" .. stop.visitKey
-    end
+        key = "visit\031" .. stop.visitKey
+    else
     local text = type(stop.text) == "string" and stop.text or ""
     text = text:lower()
     text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -13,7 +15,10 @@ function ns.StepKey(stop)
     text = text:gsub("^%s*%d+%s*/%s*%d+%s+", "")
     text = text:gsub("%s+", " ")
     text = text:match("^%s*(.-)%s*$") or ""
-    return tostring(stop.questId or 0) .. "\031" .. tostring(stop.kind or "") .. "\031" .. text
+    key = tostring(stop.questId or 0) .. "\031" .. tostring(stop.kind or "") .. "\031" .. text
+    end
+    if type(stop) == "table" then stop.stepKey = key end
+    return key
 end
 
 -- The chosen visit stays the last active stop. Skipped and parked steps stay behind it.
@@ -1433,7 +1438,10 @@ function ns.ChoosePlaces(steps, player, cost, pinKey)
         end
         if place and stop.visitKey == "auction" and type(ns.ZoneName) == "function" then
             local zone = ns.ZoneName(stop.areaId)
-            if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then stop.text = zone end
+            if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then
+                stop.text = zone
+                stop.stepKey = nil
+            end
         end
         chosen = cameFrom[index][chosen]
     end
@@ -1885,15 +1893,28 @@ function ns.ScheduleTour(plan, player, pinKey)
         return
     end
 
-    local cache = {}
+    local cache = ns.travelCache
+    if type(cache) ~= "table" then
+        cache = {}
+        ns.travelCache = cache
+    end
+    -- Cap misses stay out of the saved cache. A later tour can still ask those pairs.
+    local capped = {}
     -- Past this, new pairs are treated as unreachable so a huge log still returns
     -- the best complete tour found so far instead of running on. The cap is the
     -- asks of one pass. A second pass, after a camp moves, gets its own cap and
-    -- reuses pairs whose coordinates did not change.
+    -- reuses pairs whose coordinates did not change. Saved pairs survive the next tour.
     local ASK_CAP = 5000
+    ns.tourAskCap = ASK_CAP
+    ns.tourPassAsked = 0
     local asked = 0
     local function spotKey(spot)
-        if type(spot) ~= "table" then return "player" end
+        if type(spot) ~= "table" then
+            local area = type(player.areaId) == "number" and player.areaId or 0
+            local x = type(player.x) == "number" and player.x or 0
+            local y = type(player.y) == "number" and player.y or 0
+            return string.format("p:%d:%.3f:%.3f", area, x, y)
+        end
         local area = type(spot.areaId) == "number" and spot.areaId or 0
         local x = type(spot.x) == "number" and spot.x or 0
         local y = type(spot.y) == "number" and spot.y or 0
@@ -1902,12 +1923,14 @@ function ns.ScheduleTour(plan, player, pinKey)
     local function yieldingCost(fromStop, toStop)
         local key = spotKey(fromStop) .. ">" .. spotKey(toStop)
         local cached = cache[key]
+        if cached == nil then cached = capped[key] end
         if cached == nil then
             if asked >= ASK_CAP then
-                cache[key] = UNREACHABLE
+                capped[key] = UNREACHABLE
                 return UNREACHABLE
             end
             asked = asked + 1
+            ns.tourPassAsked = asked
             cached = coroutine.yield("need", fromStop, toStop)
             cache[key] = cached
         end
@@ -1931,12 +1954,15 @@ function ns.ScheduleTour(plan, player, pinKey)
         end
         if type(ordered) ~= "table" then ordered = steps end
         asked = 0
+        ns.tourPassAsked = 0
         local moved = ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
         if moved and mappable >= 2 then
             asked = 0
+            ns.tourPassAsked = 0
             local again = ns.OrderStops(ordered, nil, player, yieldingCost, pinKey, true)
             if type(again) == "table" then ordered = again end
             asked = 0
+            ns.tourPassAsked = 0
             ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
         end
         ns.StampTravel(ordered, player, yieldingCost)

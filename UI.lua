@@ -5,12 +5,11 @@ local ZONE_GAP = 20
 local ZONE_HEADER = 28
 local ROW_STEP = 44
 local BACKDROP = {
-    bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-    edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-    tile = true,
-    tileSize = 32,
-    edgeSize = 32,
-    insets = { left = 11, right = 12, top = 12, bottom = 11 },
+    bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = false,
+    edgeSize = 12,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 },
 }
 
 local silent = false
@@ -88,8 +87,8 @@ local function chrome(name, width, height, posKey, defaultX, defaultY, rightInse
     frame:SetBackdropColor(0, 0, 0, 0)
     frame:SetBackdropBorderColor(1, 1, 1, 1)
     local plate = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-    plate:SetPoint("TOPLEFT", 12, -12)
-    plate:SetPoint("BOTTOMRIGHT", -12, 12)
+    plate:SetPoint("TOPLEFT", 4, -4)
+    plate:SetPoint("BOTTOMRIGHT", -4, 4)
     plate:SetColorTexture(0.06, 0.07, 0.09, 0.95)
     frame.plate = plate
     frame:Hide()
@@ -423,6 +422,7 @@ local currentCard
 local asideHost
 local asideHeight = 0
 local listAnchorTop
+local footerInset = 108
 
 local calcBar = CreateFrame("Frame", nil, guide)
 calcBar:SetHeight(22)
@@ -447,9 +447,16 @@ calcLabel:SetJustifyH("LEFT")
 calcLabel:SetText("Calculating the route…")
 local calcAngle = 0
 calcBar:SetScript("OnUpdate", function(_, elapsed)
-    if not calcSpin.SetRotation then return end
-    calcAngle = (calcAngle + (elapsed or 0) * 4) % (math.pi * 2)
-    calcSpin:SetRotation(calcAngle)
+    if calcSpin.SetRotation then
+        calcAngle = (calcAngle + (elapsed or 0) * 4) % (math.pi * 2)
+        calcSpin:SetRotation(calcAngle)
+    end
+    local asked = type(ns.tourPassAsked) == "number" and ns.tourPassAsked or 0
+    local cap = type(ns.tourAskCap) == "number" and ns.tourAskCap or 5000
+    if asked < 0 then asked = 0 end
+    if asked > cap then asked = cap end
+    local text = string.format("Calculating the route… %d / %d", asked, cap)
+    if calcLabel:GetText() ~= text then calcLabel:SetText(text) end
 end)
 
 local function placeStepList(busy)
@@ -470,11 +477,12 @@ local function placeStepList(busy)
     end
     local top = asideY
     if asideHeight > 0 then top = top - asideHeight - 6 end
-    if top == listAnchorTop then return end
+    if top == listAnchorTop and footerInset == stepScroll.listFooter then return end
     listAnchorTop = top
+    stepScroll.listFooter = footerInset
     stepScroll:ClearAllPoints()
     stepScroll:SetPoint("TOPLEFT", 16, top)
-    stepScroll:SetPoint("BOTTOMRIGHT", -34, 108)
+    stepScroll:SetPoint("BOTTOMRIGHT", -34, footerInset)
 end
 
 local function paintCalculating()
@@ -513,6 +521,35 @@ warning:SetPoint("BOTTOMLEFT", 24, 12)
 warning:SetPoint("RIGHT", guide, "RIGHT", -28, 0)
 warning:SetJustifyH("LEFT")
 clip(warning)
+
+local function layoutFooter()
+    local y = 10
+    local function place(widget, fallback)
+        local text = widget:GetText()
+        if type(text) ~= "string" or text == "" then
+            widget:Hide()
+            return
+        end
+        widget:Show()
+        widget:ClearAllPoints()
+        widget:SetPoint("BOTTOMLEFT", 24, y)
+        widget:SetPoint("RIGHT", guide, "RIGHT", -28, 0)
+        local height = fallback
+        if #text > 90 then height = fallback * 2 end
+        if #text > 180 then height = fallback * 3 end
+        if widget.GetStringHeight then
+            local measured = widget:GetStringHeight()
+            if type(measured) == "number" and measured > height then height = measured end
+        end
+        y = y + height + 4
+    end
+    place(warning, 12)
+    place(timeLine, 12)
+    place(summary, 14)
+    footerInset = math.max(14, y + 4)
+    listAnchorTop = nil
+    placeStepList(ns.tourPending and true or false)
+end
 
 local function cleanTip(text)
     if type(text) ~= "string" then return nil end
@@ -585,6 +622,28 @@ local function addFollowups(questId)
         local name = brief.name or "Quest"
         local zone = brief.zone or "No zone"
         GameTooltip:AddLine(name .. " — " .. zone, 0.85, 0.85, 0.85, true)
+    end
+end
+
+local function captionButton(button, text, width)
+    button:SetSize(width, 18)
+    if button.GetNormalTexture and button:GetNormalTexture() then button:GetNormalTexture():Hide() end
+    if button.GetPushedTexture and button:GetPushedTexture() then button:GetPushedTexture():Hide() end
+    if button.GetDisabledTexture and button:GetDisabledTexture() then button:GetDisabledTexture():Hide() end
+    local caption = button.caption or button.label
+    if not caption then
+        caption = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        caption:SetPoint("CENTER", 0, 0)
+        button.caption = caption
+    end
+    caption:SetText(text)
+    caption:Show()
+    if text == "Remove" then
+        caption:SetTextColor(1, 0.35, 0.35)
+    elseif text == "Side" or text == "Back" then
+        caption:SetTextColor(0.55, 0.78, 1)
+    else
+        caption:SetTextColor(1, 0.86, 0.45)
     end
 end
 
@@ -762,6 +821,10 @@ local function stepRow(parent)
         end
         if row.stop.kind ~= "visit" and ns.OpenQuestLog then ns.OpenQuestLog(row.stop.questId) end
     end)
+    row.count = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.count:SetJustifyH("RIGHT")
+    row.count:SetTextColor(1, 0.9, 0.55)
+    row.count:Hide()
     return row
 end
 
@@ -838,6 +901,44 @@ local function stepCaption(stop, current)
     return tag, stop.text or ""
 end
 
+local function progressCount(stop)
+    if type(stop) ~= "table" or stop.kind ~= "objective" then return nil end
+    local got = type(stop.numFulfilled) == "number" and stop.numFulfilled or 0
+    local need = stop.numRequired
+    if ns.CountInText then
+        local parsedGot, parsedNeed = ns.CountInText(stop.progressText)
+        if type(parsedGot) == "number" and parsedGot > got then
+            got = parsedGot
+            if type(parsedNeed) == "number" and parsedNeed > 0 then need = parsedNeed end
+        elseif (type(need) ~= "number" or need < 1) and type(parsedNeed) == "number" and parsedNeed > 0 then
+            need = parsedNeed
+        end
+    end
+    if type(need) ~= "number" or need < 1 then return nil end
+    return string.format("%d/%d", got, need)
+end
+
+local function stepZone(stop)
+    if type(stop) ~= "table" then return nil end
+    local zone
+    if ns.ZonePair then zone = ns.ZonePair(stop.areaId) end
+    if type(zone) ~= "string" or zone == "" or zone == "No zone" then
+        if ns.ZoneName then zone = ns.ZoneName(stop.areaId) end
+    end
+    if type(zone) ~= "string" or zone == "" or zone == "No zone" then return nil end
+    return zone
+end
+
+local function stepLevel(stop)
+    if type(stop) ~= "table" then return nil end
+    if type(stop.level) == "number" and stop.level > 0 then return stop.level end
+    if type(stop.questId) == "number" and ns.QuestNumber then
+        local level = ns.QuestNumber(stop.questId, "questLevel")
+        if type(level) == "number" and level > 0 then return level end
+    end
+    return nil
+end
+
 local function currentDetails(stop)
     local lines = {}
     local function add(text, r, g, b)
@@ -846,12 +947,18 @@ local function currentDetails(stop)
         end
     end
     local accepting = waitingToAccept(stop)
-    if not accepting and stop.kind == "objective" and ns.ProgressLabel then
-        add(ns.ProgressLabel(stop), 1, 0.9, 0.55)
-    end
     local shown = stop
     if accepting and ns.RouteStop then shown = ns.RouteStop(stop) or stop end
-    add(locationText(shown.areaId, shown.x, shown.y), 0.9, 0.9, 0.9)
+    local place = locationText(shown.areaId, shown.x, shown.y)
+    local _, caption = stepCaption(stop, true)
+    local name = (not accepting and type(stop.questName) == "string" and stop.questName ~= "") and stop.questName or nil
+    if name and type(caption) == "string" and caption:find(name, 1, true) then name = nil end
+    if name and place then
+        add(name .. "   ·   " .. place, 0.9, 0.9, 0.9)
+    else
+        add(place, 0.9, 0.9, 0.9)
+        add(name, 0.9, 0.9, 0.9)
+    end
     if ns.QuestContacts and ns.ContactText then
         local contactId = stop.questId
         if accepting and type(stop.acceptId) == "number" and stop.acceptId > 0 then
@@ -867,7 +974,6 @@ local function currentDetails(stop)
         add("Accept: " .. stop.acceptName, 0.75, 0.9, 1)
     end
     local meta = {}
-    if not accepting and stop.questName and stop.questName ~= "" then meta[#meta + 1] = stop.questName end
     if not accepting and stop.note and stop.note ~= "" then meta[#meta + 1] = stop.note end
     if stop.dungeon then meta[#meta + 1] = DUNGEON_CODE .. "Dungeon Quest|r" end
     if stop.skipped then meta[#meta + 1] = "skipped" end
@@ -1080,22 +1186,50 @@ local function paintCurrentCard(stop, index)
     currentCard:Show()
     local showDrop = waitingToAccept(stop)
     local showAside = stop.kind == "objective" and not stop.skipped
-    local inset = (showDrop and 64 or 36) + (showAside and 26 or 0)
     local marked = paintMark(currentCard, stop, true)
     local textLeft = marked and 40 or 12
     currentCard.header:ClearAllPoints()
     currentCard.header:SetPoint("TOPLEFT", textLeft, -8)
-    anchorLine(currentCard, -28, inset, true, textLeft)
     local tag, label = stepCaption(stop, true)
     local dungeon = stop.dungeon and (DUNGEON_CODE .. "D|r  ") or ""
-    currentCard.line:SetText(dungeon .. tag .. ": " .. label)
+    local level = stepLevel(stop)
+    local prefix = ""
+    if type(level) == "number" and ns.QuestLevelPrefix then
+        prefix = ns.QuestLevelPrefix(level, stop.questId)
+    end
+    local count = progressCount(stop)
+    local suffix = count and ("   |cffffe68c" .. count .. "|r") or ""
+    currentCard.line:SetText(prefix .. dungeon .. tag .. ": " .. label .. suffix)
     currentCard.line:SetTextColor(1, 0.86, 0.35)
+    captionButton(currentCard.action, stop.skipped and "Undo" or "Skip", stop.skipped and 44 or 40)
+    currentCard.action:ClearAllPoints()
+    currentCard.action:SetPoint("TOPRIGHT", -8, -8)
+    currentCard.action:Show()
+    local anchor = currentCard.action
+    if showAside then
+        captionButton(currentCard.aside, "Side", 40)
+        currentCard.aside:ClearAllPoints()
+        currentCard.aside:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        currentCard.aside:Show()
+        anchor = currentCard.aside
+    else
+        currentCard.aside:Hide()
+    end
+    if showDrop then
+        captionButton(currentCard.drop, "Remove", 62)
+        currentCard.drop:ClearAllPoints()
+        currentCard.drop:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        currentCard.drop:Show()
+    else
+        currentCard.drop:Hide()
+    end
+    local inset = 12
+    if currentCard.action:IsShown() then inset = inset + currentCard.action:GetWidth() + 4 end
+    if showAside then inset = inset + currentCard.aside:GetWidth() + 4 end
+    if showDrop then inset = inset + currentCard.drop:GetWidth() + 4 end
+    anchorLine(currentCard, -28, inset, true, textLeft)
     local height = showCurrent(currentCard, currentDetails(stop), inset, textLeft)
     currentCard:SetHeight(height)
-    paintSkipIcon(currentCard.action, stop.skipped and true or false)
-    currentCard.action:Show()
-    if showAside then currentCard.aside:Show() else currentCard.aside:Hide() end
-    if showDrop then currentCard.drop:Show() else currentCard.drop:Hide() end
 end
 
 asideHost = CreateFrame("Frame", nil, guide)
@@ -1119,20 +1253,20 @@ local function ensureAsideCard(index)
     edge:SetColorTexture(0.35, 0.62, 1, 1)
     card.line = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     card.line:SetPoint("TOPLEFT", 12, -4)
-    card.line:SetPoint("RIGHT", card, "RIGHT", -32, 0)
+    card.line:SetPoint("RIGHT", card, "RIGHT", -52, 0)
     card.line:SetJustifyH("LEFT")
     clip(card.line)
     card.sub = card:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     card.sub:SetPoint("BOTTOMLEFT", 12, 4)
-    card.sub:SetPoint("RIGHT", card, "RIGHT", -32, 0)
+    card.sub:SetPoint("RIGHT", card, "RIGHT", -52, 0)
     card.sub:SetJustifyH("LEFT")
     clip(card.sub)
     card.back = CreateFrame("Button", nil, card)
-    card.back:SetSize(18, 18)
+    card.back:SetSize(44, 18)
     card.back:SetPoint("RIGHT", -6, 0)
     card.back:RegisterForClicks("LeftButtonUp")
     card.back:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
-    paintSkipIcon(card.back, true)
+    captionButton(card.back, "Back", 44)
     card.back:SetScript("OnClick", function()
         if silent or not card.stop then return end
         if ns.ClearAside then ns.ClearAside(card.stop) end
@@ -1173,8 +1307,8 @@ local function paintAsideCards(steps)
         card.line:SetTextColor(0.75, 0.88, 1)
         local bits = { "On the side" }
         if stop.questName and stop.questName ~= "" then bits[#bits + 1] = stop.questName end
-        local progress = ns.ProgressLabel and ns.ProgressLabel(stop)
-        if progress then bits[#bits + 1] = progress end
+        local count = progressCount(stop)
+        if count then bits[#bits + 1] = count end
         card.sub:SetText(table.concat(bits, "   ·   "))
         card:ClearAllPoints()
         card:SetPoint("TOPLEFT", asideHost, "TOPLEFT", 0, -y)
@@ -1186,6 +1320,18 @@ local function paintAsideCards(steps)
     asideHeight = y - 4
     asideHost:SetHeight(math.max(asideHeight, 1))
     asideHost:Show()
+end
+
+local zoneLabels = {}
+
+local function ensureZoneLabel(index)
+    local label = zoneLabels[index]
+    if label then return label end
+    label = stepScroll.child:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetJustifyH("LEFT")
+    label:SetTextColor(1, 0.82, 0)
+    zoneLabels[index] = label
+    return label
 end
 
 local function fillSteps(steps)
@@ -1207,13 +1353,16 @@ local function fillSteps(steps)
     paintAsideCards(list)
     local count = empty and 1 or #shown
     local y = 0
+    local zonesUsed = 0
+    local lastZone = current and stepZone(list[current]) or nil
     for rowIndex = 1, count do
         local row = ensureStepRow(rowIndex)
         local index = shown[rowIndex]
         local stop = index and list[index]
         local here = stop and index == current
         local showSkip = stop and stop.skipped or false
-        local inset = showSkip and 36 or 10
+        local fraction = stop and progressCount(stop) or nil
+        local inset = (showSkip and 52 or 10) + (fraction and 42 or 0)
         row.index = stop and index or nil
         row.stop = stop
         row.hover:Hide()
@@ -1222,12 +1371,38 @@ local function fillSteps(steps)
         row.action:ClearAllPoints()
         row.action:SetPoint("RIGHT", -8, 0)
         if showSkip then
-            paintSkipIcon(row.action, true)
+            captionButton(row.action, "Undo", 44)
             row.action:Show()
         else
             row.action:Hide()
         end
+        if fraction and row.count then
+            row.count:ClearAllPoints()
+            if showSkip then
+                row.count:SetPoint("RIGHT", row.action, "LEFT", -4, 0)
+            else
+                row.count:SetPoint("RIGHT", -10, 0)
+            end
+            row.count:SetText(fraction)
+            row.count:Show()
+        elseif row.count then
+            row.count:Hide()
+        end
         row.drop:Hide()
+        if stop then
+            local zone = stepZone(stop)
+            if zone and zone ~= lastZone then
+                zonesUsed = zonesUsed + 1
+                local header = ensureZoneLabel(zonesUsed)
+                header:ClearAllPoints()
+                header:SetPoint("TOPLEFT", stepScroll.child, "TOPLEFT", 4, -y)
+                header:SetPoint("RIGHT", stepScroll.child, "RIGHT", -8, 0)
+                header:SetText(zone)
+                header:Show()
+                y = y + 18
+                lastZone = zone
+            end
+        end
 
         local marked = paintMark(row, stop, false)
         local textLeft = marked and 32 or 12
@@ -1265,8 +1440,6 @@ local function fillSteps(steps)
             if ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
                 bits[#bits + 1] = "no map"
             end
-            local progress = ns.ProgressLabel and ns.ProgressLabel(stop)
-            if progress then bits[#bits + 1] = progress end
             row.sub:ClearAllPoints()
             row.sub:SetPoint("TOPLEFT", marked and textLeft or 24, -22)
             row.sub:SetPoint("RIGHT", row, "RIGHT", -inset, 0)
@@ -1287,6 +1460,7 @@ local function fillSteps(steps)
         row:Show()
         y = y + ROW_STEP
     end
+    for index = zonesUsed + 1, #zoneLabels do zoneLabels[index]:Hide() end
     for index = count + 1, #stepRows do stepRows[index]:Hide() end
     fit(stepScroll, math.max(y, 1))
     paintCurrentCard(current and list[current] or nil, current)
@@ -1304,6 +1478,7 @@ function ns.RenderGuide(plan, err)
         timeLine:SetText("")
         warning:SetText(err or "")
         silent = false
+        layoutFooter()
         return
     end
     fillSteps(plan.steps)
@@ -1315,6 +1490,7 @@ function ns.RenderGuide(plan, err)
     timeLine:SetText(estimate or "")
     warning:SetText(plan.warning or err or "")
     silent = false
+    layoutFooter()
 end
 
 local guideHideToken = 0
@@ -1413,11 +1589,11 @@ resetRoute:SetScript("OnClick", function()
     if ns.ResetGuide then ns.ResetGuide() end
 end)
 local routeHint = routePage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-routeHint:SetPoint("LEFT", resetRoute, "RIGHT", 8, 0)
+routeHint:SetPoint("TOPLEFT", 8, -28)
 routeHint:SetPoint("RIGHT", routePage, "RIGHT", -8, 0)
 routeHint:SetJustifyH("LEFT")
 routeHint:SetText("Grouped by source. Not the travel order.")
-local routeScroll = scroller(routePage, "ClearTheLogRouteScroll", 0, -28, -18, 0)
+local routeScroll = scroller(routePage, "ClearTheLogRouteScroll", 0, -46, -18, 0)
 
 local utilitySearch = CreateFrame("EditBox", nil, utilityPage, "InputBoxTemplate")
 utilitySearch:SetHeight(20)
@@ -1429,7 +1605,7 @@ utilitySearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 utilitySearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 local utilitySearchHint = utilitySearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 utilitySearchHint:SetPoint("LEFT", 6, 0)
-utilitySearchHint:SetText("Search")
+utilitySearchHint:SetText("At least 3 characters")
 utilitySearch:SetScript("OnEditFocusGained", function() utilitySearchHint:Hide() end)
 utilitySearch:SetScript("OnEditFocusLost", function()
     utilitySearchHint:SetShown(utilitySearch:GetText() == "")
@@ -1556,7 +1732,7 @@ logSearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 logSearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 local logSearchHint = logSearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 logSearchHint:SetPoint("LEFT", 6, 0)
-logSearchHint:SetText("Search")
+logSearchHint:SetText("At least 3 characters")
 logSearch:SetScript("OnEditFocusGained", function() logSearchHint:Hide() end)
 logSearch:SetScript("OnEditFocusLost", function()
     logSearchHint:SetShown(logSearch:GetText() == "")
@@ -1580,6 +1756,8 @@ local questStatus = quests:CreateFontString(nil, "ARTWORK", "GameFontDisableSmal
 questStatus:SetPoint("BOTTOMLEFT", 24, 16)
 questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
 questStatus:SetJustifyH("LEFT")
+
+local layoutTabs
 
 local function showPlanPage(name, reread)
     planPage = name
@@ -1617,6 +1795,7 @@ local function showPlanPage(name, reread)
     if route and ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
     if utility and ns.RenderUtility then ns.RenderUtility() end
     if custom and ns.RenderCustom then ns.RenderCustom() end
+    if layoutTabs then layoutTabs() end
     for _, button in ipairs(planTabButtons) do
         local font = button.GetFontString and button:GetFontString() or nil
         if font then
@@ -1751,7 +1930,31 @@ customCancel:SetScript("OnClick", function()
     if ns.RenderCustom then ns.RenderCustom() end
 end)
 
-local previousTab
+local TAB_SHORT = {
+    ["Current Route"] = { "Route", 64 },
+    Log = { "Log", 44 },
+    Quests = { "Quests", 70 },
+    Utility = { "Util", 52 },
+    Custom = { "Custom", 70 },
+}
+
+layoutTabs = function()
+    local width = quests:GetWidth() or 500
+    local compact = width < 520
+    local x = 24
+    for _, button in ipairs(planTabButtons) do
+        local active = button.page == planPage
+        local short = TAB_SHORT[button.page]
+        local label = (compact and not active and short and short[1]) or button.page
+        local buttonWidth = (compact and not active and short and short[2]) or button.fullWidth
+        button:SetText(label)
+        button:SetWidth(buttonWidth)
+        button:ClearAllPoints()
+        button:SetPoint("TOPLEFT", x, -40)
+        x = x + buttonWidth + 6
+    end
+end
+
 for _, tab in ipairs({
     { "Current Route", 124 },
     { "Log", 52 },
@@ -1764,15 +1967,11 @@ for _, tab in ipairs({
     button:SetSize(width, 22)
     button:SetText(name)
     button.page = name
-    if previousTab then
-        button:SetPoint("LEFT", previousTab, "RIGHT", 6, 0)
-    else
-        button:SetPoint("TOPLEFT", 24, -40)
-    end
+    button.fullWidth = width
     button:SetScript("OnClick", function() showPlanPage(name, true) end)
     planTabButtons[#planTabButtons + 1] = button
-    previousTab = button
 end
+quests:SetScript("OnSizeChanged", function() layoutTabs() end)
 showPlanPage("Log")
 local questRows = {}
 local questHeaders = {}
@@ -3296,9 +3495,9 @@ end
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end
     if not quests:IsShown() then return end
-    -- The log list is the live quest log. Keep it current even while another tab is open.
-    ns.RenderQuests(plan, err)
-    if planPage == "Current Route" then
+    if planPage == "Log" then
+        ns.RenderQuests(plan, err)
+    elseif planPage == "Current Route" then
         ns.RenderRoute(plan, err)
     elseif planPage == "Quests" then
         if ns.RenderCatalog then ns.RenderCatalog() end

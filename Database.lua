@@ -141,24 +141,40 @@ function ns.OpenDatabase()
 end
 
 -- 81 dungeon, 85 heroic. 62/88/89 are raids and stay unmarked.
+local tagCache = {}
+
 function ns.QuestTagId(questId)
     if type(questId) ~= "number" or questId <= 0 then return nil end
+    if tagCache[questId] ~= nil then
+        local cached = tagCache[questId]
+        if cached == false then return nil end
+        return cached
+    end
+    local function remember(tag)
+        tagCache[questId] = tag or false
+        return tag
+    end
+    local answered = false
     if C_QuestLog and C_QuestLog.GetQuestTagInfo then
         local ok, info = pcall(C_QuestLog.GetQuestTagInfo, questId)
-        if ok and type(info) == "table" then
-            local tag = ns.Plain(info.tagID)
-            if type(tag) == "number" and tag > 0 then return tag end
+        if ok then
+            answered = true
+            if type(info) == "table" then
+                local tag = ns.Plain(info.tagID)
+                if type(tag) == "number" and tag > 0 then return remember(tag) end
+            end
         end
     end
     if GetQuestTagInfo then
         local ok, first, second = pcall(GetQuestTagInfo, questId)
-        if ok then
-            first, second = ns.Plain(first), ns.Plain(second)
-            if type(first) == "number" and first > 0 then return first end
-            if type(second) == "number" and second > 0 then return second end
-        end
+        if not ok then return nil end
+        answered = true
+        first, second = ns.Plain(first), ns.Plain(second)
+        if type(first) == "number" and first > 0 then return remember(first) end
+        if type(second) == "number" and second > 0 then return remember(second) end
     end
-    return nil
+    if not answered then return nil end
+    return remember(nil)
 end
 
 function ns.IsDungeonQuest(questId)
@@ -179,8 +195,12 @@ function ns.IsDungeonArea(areaId)
 end
 
 -- 0 means the quest does not ask for a group.
+local groupSizeCache = {}
+
 function ns.SuggestedGroup(questId)
     if type(questId) ~= "number" or questId <= 0 then return 0 end
+    local cached = groupSizeCache[questId]
+    if type(cached) == "number" then return cached end
     local function read(fn)
         if type(fn) ~= "function" then return nil end
         local ok, value = pcall(fn, questId)
@@ -189,9 +209,11 @@ function ns.SuggestedGroup(questId)
         if type(value) == "number" and value > 0 then return value end
     end
     local questLog = C_QuestLog
-    return read(questLog and questLog.GetSuggestedGroupSize)
+    local size = read(questLog and questLog.GetSuggestedGroupSize)
         or read(GetSuggestedGroupSize)
         or 0
+    groupSizeCache[questId] = size
+    return size
 end
 
 -- Tag 1 is the elite/group marker. A suggested group counts too.
@@ -207,12 +229,37 @@ function ns.IsGroupQuest(questId)
     return ns.SuggestedGroup(questId) > 0
 end
 
+local callCache = {}
+local CALL_MISSING = {}
+
+function ns.InvalidateQuestCache()
+    callCache = {}
+    tagCache = {}
+    groupSizeCache = {}
+    if type(ns.BumpChainCache) == "function" then ns.BumpChainCache() end
+end
+
 function ns.QuestCall(questId, field)
     if not ns.DBReady() or type(questId) ~= "number" then return nil end
+    local slot = callCache[questId]
+    if slot and slot[field] ~= nil then
+        local cached = slot[field]
+        if cached == CALL_MISSING then return nil end
+        return cached
+    end
     local fn = QuestDB[field]
     if type(fn) ~= "function" then return nil end
     local ok, value = pcall(fn, questId)
     if not ok then return nil end
+    if not slot then
+        slot = {}
+        callCache[questId] = slot
+    end
+    if value == nil then
+        slot[field] = CALL_MISSING
+        return nil
+    end
+    slot[field] = value
     return value
 end
 
@@ -617,6 +664,7 @@ function ns.QuestCopiesReady()
 end
 
 local function fireCopyCallbacks()
+    if type(ns.InvalidateQuestCache) == "function" then ns.InvalidateQuestCache() end
     local pending = copyCallbacks or {}
     copyCallbacks = {}
     local hadPlan = ns.lastPlan ~= nil
@@ -657,6 +705,7 @@ function ns.RebuildQuestCopies()
     inheritCopyClasses()
     copiesReady = true
     copyWork = nil
+    if type(ns.InvalidateQuestCache) == "function" then ns.InvalidateQuestCache() end
     return true
 end
 

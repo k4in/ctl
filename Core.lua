@@ -115,7 +115,16 @@ end
 
 -- How many levels below the player a quest stays green. The client knows the
 -- real range; 5 is the low-level classic value when no API answers.
+local greenLevel, greenRange
 function ns.GreenRange()
+    local player
+    if type(UnitLevel) == "function" then
+        local ok, value = pcall(UnitLevel, "player")
+        if ok then player = ns.Plain(value) end
+    end
+    if type(player) == "number" and player > 0 and greenLevel == player and type(greenRange) == "number" then
+        return greenRange
+    end
     local function call(fn, arg)
         if type(fn) ~= "function" then return nil end
         local ok, value = pcall(fn, arg)
@@ -124,10 +133,15 @@ function ns.GreenRange()
         if type(value) == "number" and value >= 0 then return value end
     end
     local questLog = C_QuestLog
-    return call(questLog and questLog.GetTrivialRange)
+    local value = call(questLog and questLog.GetTrivialRange)
         or call(UnitQuestTrivialLevelRange, "player")
         or call(GetQuestGreenRange)
         or 5
+    if type(player) == "number" and player > 0 then
+        greenLevel = player
+        greenRange = value
+    end
+    return value
 end
 
 -- Standard quest colors from the gap to the player: red, orange, yellow, green, gray.
@@ -147,6 +161,8 @@ function ns.LevelTone(level)
     return 0.50, 0.50, 0.50
 end
 
+local charTable
+
 function ns.CharDB()
     if not ns.ready then
         return {
@@ -158,6 +174,7 @@ function ns.CharDB()
         }
     end
     local db = ClearTheLogCharDB
+    if type(db) == "table" and db == charTable then return db end
     if type(db) ~= "table" then
         db = {}
         ClearTheLogCharDB = db
@@ -193,6 +210,7 @@ function ns.CharDB()
     if db.autoTurnIn ~= true then db.autoTurnIn = false end
     if db.autoAcceptQuest ~= true then db.autoAcceptQuest = false end
     db.autoChain = nil
+    charTable = db
     return db
 end
 
@@ -1182,6 +1200,33 @@ local function needsRebuild(reasons, accepts, rows)
     return false
 end
 
+local function logStamp(rows)
+    local parts = {}
+    for index, row in ipairs(rows) do
+        local piece = table.concat({
+            tostring(row.id),
+            row.title or "",
+            tostring(row.level or ""),
+            row.complete and "1" or "0",
+            row.secret and "1" or "0",
+            row.zone or "",
+        }, "\031")
+        local objectives = row.objectives
+        if type(objectives) == "table" then
+            for _, objective in ipairs(objectives) do
+                piece = piece .. "\031" .. table.concat({
+                    objective.text or "",
+                    objective.finished and "1" or "0",
+                    tostring(objective.numFulfilled or ""),
+                    tostring(objective.numRequired or ""),
+                }, "\029")
+            end
+        end
+        parts[index] = piece
+    end
+    return table.concat(parts, "\030")
+end
+
 function ns.Refresh(reasons)
     if not ns.ready then return end
     reasons = reasons or {}
@@ -1200,6 +1245,7 @@ function ns.Refresh(reasons)
         if reasons.step then ns.routeFrom = routeFrom end
         if origin then ns.routeOrigin = origin end
         ns.lastPlan, ns.lastErr = nil, err
+        ns.logStamp = nil
         if ns.Render then ns.Render(nil, err) end
         return
     end
@@ -1247,6 +1293,9 @@ function ns.Refresh(reasons)
     classifyRemovals(reasons)
     if takeSnapshot(rows) then reasons.objective = true end
     if reasons.removed and not reasons.turnin and not reasons.abandon then reasons.abandon = true end
+    local stamp = logStamp(rows)
+    local sameLog = stamp == ns.logStamp
+    ns.logStamp = stamp
     eachAccepted(accepts, function(questId)
         if keptOut[questId] then return end
         if questInPlan(ns.lastPlan, questId) then keepPlannedChain(questId, ns.lastPlan) end
@@ -1311,16 +1360,24 @@ function ns.Refresh(reasons)
 
     local plan = ns.lastPlan
     ns.lastErr = err
+    -- An unchanged log does not change the guide. Opening a window already painted it.
+    if sameLog and not reasons.accept and not reasons.turnin and not reasons.advance
+        and not reasons.step and not reasons.router and not reasons.abandon then
+        if not (ns.ShouldPushRoute and ns.ShouldPushRoute(reasons)) then
+            return
+        end
+    end
     if reasons.step and type(routeFrom) == "number" and routeFrom >= 1 then
         ns.windowStart = routeFrom
     end
-    if ns.QuestView then
+    local refreshView = not sameLog or reasons.accept or reasons.turnin or reasons.advance
+    if refreshView and ns.QuestView then
         plan.quests = ns.QuestView(rows)
         if ns.WithPendingQuests then
             plan.quests = ns.WithPendingQuests(plan.quests, rows, plan.steps)
         end
     end
-    rememberHandoffs(plan, rows)
+    if refreshView then rememberHandoffs(plan, rows) end
     local current = type(ns.windowStart) == "number" and plan and plan.steps and plan.steps[ns.windowStart] or nil
     local giver = current and ns.AcceptTarget and ns.AcceptTarget(current)
     local redirect = type(giver) == "table" and ns.HasMapPoint and ns.HasMapPoint(giver)
@@ -1402,6 +1459,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
             ns.removedIds = ns.removedIds or {}
             ns.removedIds[removedId] = true
         end
+        if type(ns.InvalidateQuestCache) == "function" then ns.InvalidateQuestCache() end
         ns.RequestRefresh("removed")
     elseif event == "QUEST_LOG_UPDATE" then
         ns.RequestRefresh("log")
