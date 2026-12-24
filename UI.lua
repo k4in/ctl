@@ -2104,8 +2104,7 @@ local function chainMemberText(member, finished, accepting)
     elseif finished then
         tone = CHAIN_DONE
     end
-    local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(member.id) or ""
-    return member.index .. ".  " .. levelPrefix(member.level, member.id) .. tone .. (member.name or "Quest") .. "|r" .. lock
+    return member.index .. ".  " .. levelPrefix(member.level, member.id) .. tone .. (member.name or "Quest") .. "|r"
 end
 
 local function tintCheck(check, r, g, b)
@@ -2460,8 +2459,7 @@ local function fillQuests(plan)
             local titleColor = quest.pending and CHAIN_ACCEPT or "|cffffffff"
             row.name:SetTextColor(1, 1, 1)
             row.name:SetAlpha(1)
-            local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.id) or ""
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. lock .. ready)
+            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
             row.check:SetChecked(quest.included and true or false)
             y = y + ROW_QUEST
 
@@ -2985,8 +2983,7 @@ local function paintQuestBlock(parent, y, headers, rows, members, list, mode)
             row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
             local ready = (quest.complete and not quest.pending and mode ~= "pick") and "  |cff40ff40- done -|r" or ""
             local titleColor = (mode ~= "pick" and quest.pending) and CHAIN_ACCEPT or "|cffffffff"
-            local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.id) or ""
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. lock .. ready)
+            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
             row.check:SetChecked(true)
             y = y + ROW_QUEST
             if opened then

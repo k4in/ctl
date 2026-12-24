@@ -472,8 +472,7 @@ local function chainText(member, finished)
         tone = ns.ChainDoneColor or "|cff4c8c52"
     end
     local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(member.level, member.id) or ""
-    local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(member.id) or ""
-    return member.index .. ".  " .. prefix .. tone .. (member.name or "Quest") .. "|r" .. lock
+    return member.index .. ".  " .. prefix .. tone .. (member.name or "Quest") .. "|r"
 end
 
 local function paint()
@@ -568,9 +567,8 @@ local function paint()
         row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
         row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
         local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(quest.level, quest.openId) or ""
-        local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.openId) or ""
         local doneMark = quest.finished and "  |cff40ff40- done -|r" or ""
-        row.name:SetText(prefix .. "|cffffffff" .. (quest.name or "Quest") .. "|r" .. lock .. doneMark)
+        row.name:SetText(prefix .. "|cffffffff" .. (quest.name or "Quest") .. "|r" .. doneMark)
         row.check:SetChecked(included and true or false)
         if row.locked or row.finished or (blocked and not included) then
             row.check:Disable()

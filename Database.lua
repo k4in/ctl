@@ -482,13 +482,6 @@ function ns.QuestLevelLocked(questId)
     return player < required
 end
 
-function ns.LevelLockSuffix(questId)
-    if not ns.QuestLevelLocked(questId) then return "" end
-    local required = ns.QuestRequiredLevel(questId)
-    if type(required) ~= "number" then return "" end
-    return "  |cffff8040needs " .. required .. "|r"
-end
-
 function ns.LevelGateUnlocked(plan)
     local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
     if type(player) ~= "number" or player <= 0 then return false end
