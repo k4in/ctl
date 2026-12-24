@@ -1066,7 +1066,8 @@ function ns.DropFinishedSteps(plan, rows)
     local skipped = db.skipped
     local aside = db.aside
     for _, stop in ipairs(steps) do
-        if ns.SyncStop(stop, byId[stop.questId], byId) then
+        local row = stop.kind ~= "level" and byId[stop.questId] or nil
+        if ns.SyncStop(stop, row, byId) then
             changed = true
             if ns.StepKey then
                 local key = ns.StepKey(stop)

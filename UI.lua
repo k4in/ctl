@@ -785,24 +785,35 @@ local function stepRow(parent)
         local stop = row.stop
         local tipId = stop.questId
         local title = stop.questName or "Step"
-        if stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
+        if stop.kind == "level" then
+            title = stop.text or "Reach level"
+            tipId = nil
+        elseif stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
             tipId = stop.acceptId
             if type(stop.acceptName) == "string" and stop.acceptName ~= "" then title = stop.acceptName end
         end
         GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
         GameTooltip:SetText(title, 1, 0.82, 0)
-        if not stop.awaitAccept and stop.text and stop.text ~= title then
+        if stop.kind == "level" and type(stop.questNames) == "table" then
+            for _, questName in ipairs(stop.questNames) do
+                GameTooltip:AddLine(questName, 1, 1, 1, true)
+            end
+        elseif not stop.awaitAccept and stop.text and stop.text ~= title then
             GameTooltip:AddLine(cleanTip(stop.text), 1, 1, 1, true)
         end
         if not stop.awaitAccept and stop.note and stop.note ~= "" then
             GameTooltip:AddLine(stop.note, 0.8, 0.8, 0.8, true)
         end
         if stop.dungeon then GameTooltip:AddLine("Dungeon Quest", DUNGEON_R, DUNGEON_G, DUNGEON_B) end
-        addQuestBody(tipId, questObjectives(tipId))
-        addContacts(tipId)
-        addFollowups(tipId)
+        if tipId then
+            addQuestBody(tipId, questObjectives(tipId))
+            addContacts(tipId)
+            addFollowups(tipId)
+        end
         GameTooltip:AddLine(" ")
-        if stop.kind ~= "visit" then
+        if stop.kind ~= "visit" and stop.kind ~= "level" then
+            GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
+        elseif stop.kind == "level" and type(stop.questId) == "number" then
             GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
         end
         GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
@@ -819,7 +830,11 @@ local function stepRow(parent)
             if ns.RecalculateFromStep then ns.RecalculateFromStep(row.index) end
             return
         end
-        if row.stop.kind ~= "visit" and ns.OpenQuestLog then ns.OpenQuestLog(row.stop.questId) end
+        if row.stop.kind ~= "visit" and row.stop.kind ~= "level" and ns.OpenQuestLog then
+            ns.OpenQuestLog(row.stop.questId)
+        elseif row.stop.kind == "level" and type(row.stop.questId) == "number" and ns.OpenQuestLog then
+            ns.OpenQuestLog(row.stop.questId)
+        end
     end)
     row.count = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     row.count:SetJustifyH("RIGHT")
@@ -957,6 +972,9 @@ local function currentDetails(stop)
     local place = locationText(shown.areaId, shown.x, shown.y)
     local _, caption = stepCaption(stop, true)
     local name = (not accepting and type(stop.questName) == "string" and stop.questName ~= "") and stop.questName or nil
+    if stop.kind == "level" and type(stop.questNames) == "table" and #stop.questNames > 1 then
+        name = table.concat(stop.questNames, ", ")
+    end
     if name and type(caption) == "string" and caption:find(name, 1, true) then name = nil end
     if name and place then
         add(name .. "   ·   " .. place, 0.9, 0.9, 0.9)
@@ -964,7 +982,7 @@ local function currentDetails(stop)
         add(place, 0.9, 0.9, 0.9)
         add(name, 0.9, 0.9, 0.9)
     end
-    if ns.QuestContacts and ns.ContactText then
+    if stop.kind ~= "level" and ns.QuestContacts and ns.ContactText then
         local contactId = stop.questId
         if accepting and type(stop.acceptId) == "number" and stop.acceptId > 0 then
             contactId = stop.acceptId
@@ -1146,7 +1164,10 @@ currentCard.drop:SetScript("OnClick", function()
     if silent or not currentCard.stop or type(ns.DropQuestLine) ~= "function" then return end
     local stop = currentCard.stop
     local questId = stop.questId
-    if stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
+    if stop.kind == "level" and type(ns.LevelGateQuests) == "function" then
+        local ids = ns.LevelGateQuests(stop)
+        questId = #ids == 1 and ids[1] or nil
+    elseif stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
         questId = stop.acceptId
     end
     if type(questId) == "number" and questId > 0 then ns.DropQuestLine(questId) end
@@ -1162,8 +1183,13 @@ currentCard:SetScript("OnEnter", function()
     local stop = currentCard.stop
     if not stop then return end
     GameTooltip:SetOwner(currentCard, "ANCHOR_RIGHT")
-    GameTooltip:SetText(stop.questName or "Step", 1, 0.82, 0)
-    if stop.kind ~= "visit" then
+    GameTooltip:SetText(stop.kind == "level" and (stop.text or "Reach level") or (stop.questName or "Step"), 1, 0.82, 0)
+    if stop.kind == "level" and type(stop.questNames) == "table" then
+        for _, questName in ipairs(stop.questNames) do
+            GameTooltip:AddLine(questName, 1, 1, 1, true)
+        end
+    end
+    if stop.kind ~= "visit" and (stop.kind ~= "level" or type(stop.questId) == "number") then
         GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
     end
     GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
@@ -1176,7 +1202,11 @@ currentCard:SetScript("OnMouseUp", function(_, button)
         if ns.RecalculateFromStep then ns.RecalculateFromStep(currentCard.index) end
         return
     end
-    if currentCard.stop.kind ~= "visit" and ns.OpenQuestLog then ns.OpenQuestLog(currentCard.stop.questId) end
+    if currentCard.stop.kind ~= "visit" and currentCard.stop.kind ~= "level" and ns.OpenQuestLog then
+        ns.OpenQuestLog(currentCard.stop.questId)
+    elseif currentCard.stop.kind == "level" and type(currentCard.stop.questId) == "number" and ns.OpenQuestLog then
+        ns.OpenQuestLog(currentCard.stop.questId)
+    end
 end)
 
 local function paintCurrentCard(stop, index)
@@ -1189,7 +1219,7 @@ local function paintCurrentCard(stop, index)
     currentCard.stop = stop
     currentCard.index = index
     currentCard:Show()
-    local showDrop = waitingToAccept(stop) or stop.kind == "level"
+    local showDrop = waitingToAccept(stop) or (stop.kind == "level" and type(stop.questId) == "number")
     local showAside = stop.kind == "objective" and not stop.skipped
     local marked = paintMark(currentCard, stop, true)
     local textLeft = marked and 40 or 12

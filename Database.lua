@@ -1208,12 +1208,22 @@ function ns.SyncStop(stop, row, inLog)
     local questId = stop.questId
     if not present and type(questId) == "number" and ns.IsQuestDone(questId) then return true end
     if stop.kind == "level" then
-        if present then return true end
-        if laterQuestInLog(questId, inLog) then return true end
         local need = stop.requiredLevel
         local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
         if type(need) == "number" and type(player) == "number" and player >= need then return true end
-        return false
+        local ids = type(ns.LevelGateQuests) == "function" and ns.LevelGateQuests(stop) or nil
+        if type(ids) ~= "table" or #ids == 0 then
+            if present then return true end
+            if laterQuestInLog(questId, inLog) then return true end
+            return false
+        end
+        for _, id in ipairs(ids) do
+            local logged = type(inLog) == "table" and inLog[id] ~= nil
+            if not logged and not ns.IsQuestDone(id) and not laterQuestInLog(id, inLog) then
+                return false
+            end
+        end
+        return true
     end
     if stop.kind == "accept" then
         if present then return true end

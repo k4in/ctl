@@ -5,6 +5,8 @@ function ns.StepKey(stop)
     local key
     if type(stop) == "table" and stop.kind == "visit" and type(stop.visitKey) == "string" then
         key = "visit\031" .. stop.visitKey
+    elseif type(stop) == "table" and stop.kind == "level" and type(stop.requiredLevel) == "number" then
+        key = "level\031" .. tostring(stop.requiredLevel)
     else
     local text = type(stop.text) == "string" and stop.text or ""
     text = text:lower()
@@ -92,7 +94,7 @@ function ns.SplitHeld(stops)
             elseif stop.kind == "turnin" then
                 turnin[questId] = stop
             elseif stop.kind == "level" then
-                level[questId] = stop
+                ns.RememberLevelGate(level, stop)
             end
         end
     end
@@ -155,6 +157,82 @@ end
 -- Keep the active order. Parked steps move behind it, still in quest order.
 -- On-the-side objectives stay on the plan so their progress can update, but
 -- they are not part of the route.
+function ns.LevelGateQuests(stop)
+    local ids = {}
+    if type(stop) ~= "table" then return ids end
+    if type(stop.questIds) == "table" then
+        for _, id in ipairs(stop.questIds) do
+            if type(id) == "number" and id > 0 then ids[#ids + 1] = id end
+        end
+    end
+    if #ids == 0 and type(stop.questId) == "number" and stop.questId > 0 then
+        ids[1] = stop.questId
+    end
+    return ids
+end
+
+function ns.RememberLevelGate(level, stop)
+    if type(level) ~= "table" or type(stop) ~= "table" then return end
+    for _, id in ipairs(ns.LevelGateQuests(stop)) do
+        level[id] = stop
+    end
+end
+
+-- One Reach level step covers every quest that needs that level.
+function ns.MergeLevelGates(stops)
+    if type(stops) ~= "table" then return stops end
+    local byLevel = {}
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" and stop.kind == "level" and type(stop.requiredLevel) == "number" then
+            local gate = byLevel[stop.requiredLevel]
+            if not gate then
+                gate = stop
+                if type(gate.questIds) ~= "table" then gate.questIds = {} end
+                if type(gate.questNames) ~= "table" then gate.questNames = {} end
+                byLevel[stop.requiredLevel] = gate
+            end
+            local function remember(id, name)
+                if type(id) ~= "number" or id <= 0 then return end
+                for _, existing in ipairs(gate.questIds) do
+                    if existing == id then return end
+                end
+                gate.questIds[#gate.questIds + 1] = id
+                if type(name) == "string" and name ~= "" then
+                    gate.questNames[#gate.questNames + 1] = name
+                end
+            end
+            remember(stop.questId, stop.questName)
+            if type(stop.questIds) == "table" then
+                for index, id in ipairs(stop.questIds) do
+                    remember(id, stop.questNames and stop.questNames[index])
+                end
+            end
+        end
+    end
+    local result, seenLevel = {}, {}
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" and stop.kind == "level" and type(stop.requiredLevel) == "number" then
+            if not seenLevel[stop.requiredLevel] then
+                seenLevel[stop.requiredLevel] = true
+                local gate = byLevel[stop.requiredLevel]
+                if #gate.questIds > 1 then
+                    gate.questId = nil
+                    gate.questName = nil
+                    gate.afterTurnin = nil
+                    gate.afterAccept = nil
+                    gate.followup = nil
+                    gate.planned = nil
+                end
+                gate.stepKey = nil
+                result[#result + 1] = gate
+            end
+        else
+            result[#result + 1] = stop
+        end
+    end
+    return result
+end
+
 function ns.ApplySkips(ordered)
     if type(ordered) ~= "table" then return ordered end
     local free, parked, aside = ns.SplitHeld(ordered)
@@ -193,15 +271,17 @@ function ns.ParkLevelGates(steps)
     if type(steps) ~= "table" then return steps end
     local gated = {}
     for _, stop in ipairs(steps) do
-        if type(stop) == "table" and stop.kind == "level" and type(stop.questId) == "number" then
-            gated[stop.questId] = true
+        if type(stop) == "table" and stop.kind == "level" then
+            for _, questId in ipairs(ns.LevelGateQuests(stop)) do
+                gated[questId] = true
+            end
         end
     end
     if not next(gated) then return steps end
     local hasOpenWork = false
     for _, stop in ipairs(steps) do
         if type(stop) == "table" and not stop.parked and not stop.aside and not stop.skipped
-            and not gated[stop.questId] then
+            and stop.kind ~= "level" and not gated[stop.questId] then
             hasOpenWork = true
             break
         end
@@ -210,9 +290,9 @@ function ns.ParkLevelGates(steps)
     local head, gates, tail = {}, {}, {}
     for _, stop in ipairs(steps) do
         if type(stop) ~= "table" then
-        elseif stop.aside or stop.skipped or (stop.parked and not gated[stop.questId]) then
+        elseif stop.aside or stop.skipped or (stop.parked and stop.kind ~= "level" and not gated[stop.questId]) then
             tail[#tail + 1] = stop
-        elseif gated[stop.questId] then
+        elseif stop.kind == "level" or gated[stop.questId] then
             stop.parked = true
             stop.aside = nil
             gates[#gates + 1] = stop
@@ -251,7 +331,7 @@ function ns.FitQuestLog(steps, occupied, inLog)
             elseif stop.kind == "turnin" then
                 turnin[id] = stop
             elseif stop.kind == "level" then
-                level[id] = stop
+                ns.RememberLevelGate(level, stop)
             end
         end
     end
@@ -1187,6 +1267,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
         return ns.CheapTravel(player, fromStop, toStop)
     end
     if not raw then
+        stops = ns.MergeLevelGates(stops)
         local free, parked, aside = ns.SplitHeld(stops)
         local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true, true)
         if type(ordered) ~= "table" then ordered = {} end
@@ -1230,7 +1311,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
         elseif stop.kind == "turnin" then
             turnin[questId] = stop
         elseif stop.kind == "level" then
-            level[questId] = stop
+            ns.RememberLevelGate(level, stop)
         end
     end
 
