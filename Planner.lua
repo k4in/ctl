@@ -1725,7 +1725,8 @@ function ns.BuildPlan(rows, player)
         for acceptId, fromId in pairs(handoff) do
             -- A chain picked from the quest list emits itself. Handoff must not add it again.
             local catalogOwned = type(ns.CatalogOwns) == "function" and ns.CatalogOwns(acceptId, inLog)
-            if not catalogOwned and not addedFollow[acceptId] and ns.FollowupReserved(acceptId, fromId, inLog) then
+            if not catalogOwned and not addedFollow[acceptId] and ns.FollowupReserved(acceptId, fromId, inLog)
+                and not (ns.QuestHidden and ns.QuestHidden(acceptId)) then
                 pending[#pending + 1] = acceptId
             end
         end
@@ -1785,6 +1786,7 @@ function ns.BuildPlan(rows, player)
                 else
                     startId = rootId
                 end
+                if startId and ns.QuestHidden and ns.QuestHidden(startId) then startId = nil end
                 local missing = startId and type(ns.OutsideMissing) == "function" and ns.OutsideMissing(startId, ids, inLog) or nil
                 local cutoff = chain and ns.ChainCutoff and ns.ChainCutoff(rootId, chain) or startId
                 local startPos, cutoffPos

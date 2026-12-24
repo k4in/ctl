@@ -164,17 +164,19 @@ function ns.ChainView(questId)
     local cutoffPos = positionOf(chain.ids, cutoff) or chain.index
     local members = {}
     for index, id in ipairs(chain.ids) do
-        local level = ns.QuestNumber(id, "questLevel")
-        members[#members + 1] = {
-            id = id,
-            index = index,
-            total = chain.total,
-            name = ns.QuestName(id) or ("Quest " .. id),
-            level = (type(level) == "number" and level > 0) and level or nil,
-            dungeon = ns.IsDungeonQuest(id) and true or false,
-            role = index < chain.index and "past" or (index == chain.index and "current" or "followup"),
-            included = index >= chain.index and index <= cutoffPos,
-        }
+        if not (type(ns.QuestHidden) == "function" and ns.QuestHidden(id) and index ~= chain.index) then
+            local level = ns.QuestNumber(id, "questLevel")
+            members[#members + 1] = {
+                id = id,
+                index = index,
+                total = chain.total,
+                name = ns.QuestName(id) or ("Quest " .. id),
+                level = (type(level) == "number" and level > 0) and level or nil,
+                dungeon = ns.IsDungeonQuest(id) and true or false,
+                role = index < chain.index and "past" or (index == chain.index and "current" or "followup"),
+                included = index >= chain.index and index <= cutoffPos,
+            }
+        end
     end
     return {
         index = chain.index,
@@ -400,6 +402,7 @@ function ns.FollowupId(chain, inLog)
     local nextId = chain and chain.nextId
     if not nextId or (inLog and inLog[nextId]) then return nil end
     if ns.IsQuestDone(nextId) or not ns.PlayerCanTake(nextId) then return nil end
+    if type(ns.QuestHidden) == "function" and ns.QuestHidden(nextId) then return nil end
 
     for _, other in ipairs(ns.QuestList(nextId, "exclusiveTo")) do
         local id = absId(other)

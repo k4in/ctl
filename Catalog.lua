@@ -43,7 +43,10 @@ end
 function ns.FirstOpenQuest(ids, done)
     if type(ids) ~= "table" then return nil end
     for _, id in ipairs(ids) do
-        if type(id) == "number" and not (type(done) == "function" and done(id)) then return id end
+        if type(id) == "number" and not (type(done) == "function" and done(id))
+            and not (type(ns.QuestHidden) == "function" and ns.QuestHidden(id)) then
+            return id
+        end
     end
     return nil
 end
@@ -582,6 +585,7 @@ end
 local function readRecord(questId)
     if type(questId) ~= "number" or questId <= 0 then return nil end
     if type(ns.QuestExists) == "function" and not ns.QuestExists(questId) then return nil end
+    if type(ns.QuestHidden) == "function" and ns.QuestHidden(questId) then return nil end
     if type(ns.PlayerCanTake) == "function" and not ns.PlayerCanTake(questId) then return nil end
     if repeatableQuest(questId) then return nil end
     local faction = giverFaction(questId)
@@ -798,9 +802,12 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
     local remaining, stopped, lockedStart = false, false, false
     for _, id in ipairs(ids) do
         local member = memberRecord(id)
-        names[#names + 1] = member.name or ("Quest " .. id)
+        if not (type(ns.QuestHidden) == "function" and ns.QuestHidden(id)) then
+            names[#names + 1] = member.name or ("Quest " .. id)
+        end
         if not stopped and not doneQuest(id) then
-            if lockedOut(member, live) or not skillAllows(member.skill, known) then
+            if (type(ns.QuestHidden) == "function" and ns.QuestHidden(id))
+                or lockedOut(member, live) or not skillAllows(member.skill, known) then
                 if not openId then lockedStart = true end
                 blockedAt = blockedAt or id
                 stopped = true

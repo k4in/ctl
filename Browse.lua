@@ -578,51 +578,53 @@ local function paint()
 
         if chainOpen then
             for memberIndex, memberId in ipairs(quest.ids or {}) do
-                local record = ns.catalogById and ns.catalogById[memberId]
-                local name = record and record.name or (ns.QuestName and ns.QuestName(memberId)) or ("Quest " .. memberId)
-                local level = record and record.level or nil
-                local role = memberIndex < (quest.openIndex or 1) and "past"
-                    or (memberIndex == (quest.openIndex or 1) and "current" or "followup")
-                local finished = role == "past" or (ns.IsQuestDone and ns.IsQuestDone(memberId))
-                local on = memberIncluded(quest, memberId, memberIndex)
-                local memberIsBlocked = memberBlocked(quest, memberId, memberIndex)
-                usedChain = usedChain + 1
-                local member = chainRows[usedChain]
-                if not member then
-                    member = chainMember()
-                    chainRows[usedChain] = member
+                if not (ns.QuestHidden and ns.QuestHidden(memberId)) then
+                    local record = ns.catalogById and ns.catalogById[memberId]
+                    local name = record and record.name or (ns.QuestName and ns.QuestName(memberId)) or ("Quest " .. memberId)
+                    local level = record and record.level or nil
+                    local role = memberIndex < (quest.openIndex or 1) and "past"
+                        or (memberIndex == (quest.openIndex or 1) and "current" or "followup")
+                    local finished = role == "past" or (ns.IsQuestDone and ns.IsQuestDone(memberId))
+                    local on = memberIncluded(quest, memberId, memberIndex)
+                    local memberIsBlocked = memberBlocked(quest, memberId, memberIndex)
+                    usedChain = usedChain + 1
+                    local member = chainRows[usedChain]
+                    if not member then
+                        member = chainMember()
+                        chainRows[usedChain] = member
+                    end
+                    member:ClearAllPoints()
+                    member:SetPoint("TOPLEFT", child, "TOPLEFT", indent, -y)
+                    member:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+                    member:Show()
+                    member.rootId = quest.rootId
+                    member.memberId = memberId
+                    member.ids = quest.ids
+                    member.role = role
+                    member.done = finished and true or false
+                    member.locked = quest.logged and true or false
+                    member.blocked = memberIsBlocked and not finished
+                    member.included = on and true or false
+                    member.checked = (finished or on) and true or false
+                    member.tipName = name
+                    member.zoneText = memberZone(memberId, zoneLabel)
+                    member.zone:SetText(member.zoneText or "")
+                    member.name:SetText(chainText({
+                        index = memberIndex,
+                        level = level,
+                        id = memberId,
+                        name = name,
+                        role = role,
+                    }, finished))
+                    member.check:SetChecked(member.checked)
+                    if member.locked or finished or role ~= "followup" or (member.blocked and not on) then
+                        member.check:Disable()
+                    else
+                        member.check:Enable()
+                    end
+                    member:SetAlpha((member.locked or member.blocked) and 0.55 or 1)
+                    y = y + ROW_CHAIN
                 end
-                member:ClearAllPoints()
-                member:SetPoint("TOPLEFT", child, "TOPLEFT", indent, -y)
-                member:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-                member:Show()
-                member.rootId = quest.rootId
-                member.memberId = memberId
-                member.ids = quest.ids
-                member.role = role
-                member.done = finished and true or false
-                member.locked = quest.logged and true or false
-                member.blocked = memberIsBlocked and not finished
-                member.included = on and true or false
-                member.checked = (finished or on) and true or false
-                member.tipName = name
-                member.zoneText = memberZone(memberId, zoneLabel)
-                member.zone:SetText(member.zoneText or "")
-                member.name:SetText(chainText({
-                    index = memberIndex,
-                    level = level,
-                    id = memberId,
-                    name = name,
-                    role = role,
-                }, finished))
-                member.check:SetChecked(member.checked)
-                if member.locked or finished or role ~= "followup" or (member.blocked and not on) then
-                    member.check:Disable()
-                else
-                    member.check:Enable()
-                end
-                member:SetAlpha((member.locked or member.blocked) and 0.55 or 1)
-                y = y + ROW_CHAIN
             end
         end
     end

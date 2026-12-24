@@ -1016,6 +1016,7 @@ function ns.FollowupReserved(acceptId, fromId, live)
     if type(acceptId) ~= "number" or acceptId <= 0 then return false end
     if type(live) == "table" and live[acceptId] ~= nil then return false end
     if ns.IsQuestDone and ns.IsQuestDone(acceptId) then return false end
+    if type(ns.QuestHidden) == "function" and ns.QuestHidden(acceptId) then return false end
     local db = ns.CharDB()
     if db.tracked[acceptId] == false then return false end
     -- A quest still in the log owns the chain. Its cutoff decides every later quest,
