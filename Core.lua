@@ -1471,6 +1471,13 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if ns.LevelGateUnlocked and ns.LevelGateUnlocked(ns.lastPlan) then
             ns.RequestRefresh("level")
         end
+    elseif event == "QUEST_DATA_LOAD_RESULT" then
+        local questId = ns.Plain and ns.Plain(arg1) or arg1
+        local success = ns.Plain and ns.Plain(arg2) or arg2
+        if type(questId) == "number" and ns.QuestBlurbLoaded then ns.QuestBlurbLoaded(questId, success) end
+        if success and type(ns.tipRebuild) == "function" and ns.tipQuestId == questId then
+            ns.tipRebuild(questId)
+        end
     end
 end)
 eventFrame:RegisterEvent("ADDON_LOADED")
@@ -1485,6 +1492,7 @@ eventFrame:RegisterEvent("QUEST_REMOVED")
 eventFrame:RegisterEvent("QUEST_TURNED_IN")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 eventFrame:RegisterEvent("PLAYER_LEVEL_UP")
+pcall(eventFrame.RegisterEvent, eventFrame, "QUEST_DATA_LOAD_RESULT")
 
 SLASH_CLEARTHELOG1 = "/ctl"
 SLASH_CLEARTHELOG2 = "/clearthelog"

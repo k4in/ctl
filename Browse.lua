@@ -53,7 +53,11 @@ local function paintExpand(button, open)
 end
 
 local function hideTip()
-    GameTooltip:Hide()
+    if ns.ReleaseQuestTip then
+        ns.ReleaseQuestTip()
+    else
+        GameTooltip:Hide()
+    end
 end
 
 local search = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
@@ -125,27 +129,35 @@ local function showTip(owner, title, lines)
     GameTooltip:Show()
 end
 
-local function questLines(questId, extra)
-    local lines = extra or {}
-    if type(ns.QuestBlurb) == "function" then
+local buildingTip = false
+
+local function showQuestHover(owner, questId, title, extra, chainText)
+    if type(questId) ~= "number" or buildingTip then return end
+    if type(ns.QuestBlurb) == "function" then ns.QuestBlurb(questId) end
+    if ns.KeepQuestTip then
+        ns.KeepQuestTip(questId, function()
+            showQuestHover(owner, questId, title, extra, chainText)
+        end)
+    end
+    buildingTip = true
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText(title or "Quest", 1, 0.82, 0)
+    if type(chainText) == "string" and chainText ~= "" then
+        GameTooltip:AddLine(chainText, 1, 0.82, 0)
+    end
+    if ns.AddQuestDetails then
+        ns.AddQuestDetails(questId)
+    elseif type(ns.QuestBlurb) == "function" then
         local blurb = ns.QuestBlurb(questId)
         if type(blurb) == "string" and blurb ~= "" then
-            lines[#lines + 1] = { text = blurb, r = 1, g = 1, b = 1 }
+            GameTooltip:AddLine(blurb, 1, 1, 1, true)
         end
     end
-    if type(ns.ObjectiveZoneLabel) == "function" then
-        local zone = ns.ObjectiveZoneLabel(questId)
-        if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then
-            lines[#lines + 1] = { text = "Area: " .. zone, r = 0.8, g = 0.85, b = 1 }
-        end
+    for _, line in ipairs(extra or {}) do
+        GameTooltip:AddLine(line.text, line.r or 1, line.g or 1, line.b or 1, true)
     end
-    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(questId) then
-        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(questId)
-        if type(required) == "number" then
-            lines[#lines + 1] = { text = "Needs level " .. required .. " to accept.", r = 1, g = 0.5, b = 0.25 }
-        end
-    end
-    return lines
+    GameTooltip:Show()
+    buildingTip = false
 end
 
 local function missingLines(questId, ids)
@@ -262,6 +274,7 @@ end
 local function chainMember()
     local row = CreateFrame("Frame", nil, child)
     row:SetHeight(ROW_CHAIN)
+    row:EnableMouse(true)
     row.shade = row:CreateTexture(nil, "BACKGROUND")
     row.shade:SetAllPoints()
     row.shade:SetColorTexture(1, 0.82, 0, 0.06)
@@ -317,12 +330,11 @@ local function chainMember()
         else
             lines[#lines + 1] = { text = "Earlier in the chain.", r = 0.8, g = 0.8, b = 0.8 }
         end
-        if row.zoneText then
-            lines[#lines + 1] = { text = row.zoneText, r = 0.8, g = 0.85, b = 1 }
-        end
-        showTip(self, row.tipName, questLines(row.memberId, lines))
+        showQuestHover(self, row.memberId, row.tipName, lines)
     end)
     row.check:SetScript("OnLeave", hideTip)
+    row:SetScript("OnEnter", function() row.check:GetScript("OnEnter")(row.check) end)
+    row:SetScript("OnLeave", hideTip)
     return row
 end
 
@@ -366,7 +378,6 @@ local function questRow()
     end)
     row.check:SetScript("OnEnter", function(self)
         local lines = {}
-        if row.chainText then lines[#lines + 1] = { text = row.chainText, r = 1, g = 0.82, b = 0 } end
         if row.locked then
             lines[#lines + 1] = { text = "This quest is already in your log. Change it on the Log tab.", r = 0.7, g = 0.7, b = 0.7 }
         elseif row.finished then
@@ -376,7 +387,7 @@ local function questRow()
         else
             lines[#lines + 1] = { text = "Check to add this quest to the guide. The chain can be shortened below.", r = 0.8, g = 0.8, b = 0.8 }
         end
-        showTip(self, row.tipName, questLines(row.openId, lines))
+        showQuestHover(self, row.openId, row.tipName, lines, row.chainText)
     end)
     row.check:SetScript("OnLeave", hideTip)
     row:SetScript("OnEnter", function() row.check:GetScript("OnEnter")(row.check) end)

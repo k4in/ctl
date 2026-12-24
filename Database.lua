@@ -1750,8 +1750,10 @@ local function cleanText(text)
     return text
 end
 
-function ns.QuestBlurb(questId)
-    if type(questId) ~= "number" or questId <= 0 then return nil end
+local blurbCache = {}
+local blurbAsked = {}
+
+local function readQuestBlurb(questId)
     local index
     if C_QuestLog and type(C_QuestLog.GetLogIndexForQuestID) == "function" then
         local ok, value = pcall(C_QuestLog.GetLogIndexForQuestID, questId)
@@ -1771,6 +1773,32 @@ function ns.QuestBlurb(questId)
             if text then return text end
         end
     end
+    return nil
+end
+
+function ns.RequestQuestBlurb(questId)
+    if type(questId) ~= "number" or questId <= 0 or blurbAsked[questId] then return end
+    if not C_QuestLog or type(C_QuestLog.RequestLoadQuestByID) ~= "function" then return end
+    blurbAsked[questId] = true
+    pcall(C_QuestLog.RequestLoadQuestByID, questId)
+end
+
+function ns.QuestBlurbLoaded(questId, success)
+    if type(questId) ~= "number" then return end
+    blurbCache[questId] = nil
+    if not success then blurbAsked[questId] = nil end
+end
+
+function ns.QuestBlurb(questId)
+    if type(questId) ~= "number" or questId <= 0 then return nil end
+    local cached = blurbCache[questId]
+    if cached then return cached end
+    local text = readQuestBlurb(questId)
+    if text then
+        blurbCache[questId] = text
+        return text
+    end
+    ns.RequestQuestBlurb(questId)
     return nil
 end
 

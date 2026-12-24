@@ -2001,22 +2001,20 @@ local function addArea(questId)
     GameTooltip:AddLine("Area: " .. zone, 0.8, 0.85, 1, true)
 end
 
+local buildingQuestTip = false
+
 local function showQuestTip(row, owner)
-    if not row or not row.questId then return end
+    if not row or not row.questId or buildingQuestTip then return end
+    if ns.QuestBlurb then ns.QuestBlurb(row.questId) end
+    ns.KeepQuestTip(row.questId, function()
+        showQuestTip(row, owner)
+    end)
+    buildingQuestTip = true
     GameTooltip:SetOwner(owner or row, "ANCHOR_RIGHT")
     GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
     if row.chainText then GameTooltip:AddLine(row.chainText, 1, 0.82, 0) end
-    addQuestBody(row.questId, row.objectives)
-    addContacts(row.questId)
-    addArea(row.questId)
+    ns.AddQuestDetails(row.questId, row.objectives)
     if row.known == false then GameTooltip:AddLine("Not in QuestieDB.", 0.8, 0.8, 0.8) end
-    addQuestKind(row.questId)
-    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(row.questId) then
-        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(row.questId)
-        if type(required) == "number" then
-            GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
-        end
-    end
     if row.pending then
         GameTooltip:AddLine("Accept this quest to continue the chain.", 1, 0.35, 0.35, true)
         GameTooltip:AddLine("Uncheck to remove this chain from the guide and the quest list.", 0.7, 0.7, 0.7, true)
@@ -2025,26 +2023,23 @@ local function showQuestTip(row, owner)
         GameTooltip:AddLine("Expand the chain to choose follow-ups.", 0.7, 0.7, 0.7, true)
     end
     GameTooltip:Show()
+    buildingQuestTip = false
 end
 
 local function showChainTip(row, owner)
-    if not row or not row.memberId then return end
+    if not row or not row.memberId or buildingQuestTip then return end
+    if ns.QuestBlurb then ns.QuestBlurb(row.memberId) end
+    ns.KeepQuestTip(row.memberId, function()
+        showChainTip(row, owner)
+    end)
+    buildingQuestTip = true
     GameTooltip:SetOwner(owner or row, "ANCHOR_RIGHT")
     GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
     if type(row.level) == "number" and row.level > 0 and type(ns.LevelTone) == "function" then
         local r, g, b = ns.LevelTone(row.level)
         if r then GameTooltip:AddLine("Level " .. row.level, r, g, b) end
     end
-    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(row.memberId) then
-        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(row.memberId)
-        if type(required) == "number" then
-            GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
-        end
-    end
-    addQuestBody(row.memberId, questObjectives(row.memberId))
-    addContacts(row.memberId)
-    addArea(row.memberId)
-    addQuestKind(row.memberId)
+    ns.AddQuestDetails(row.memberId, questObjectives(row.memberId))
     if row.role == "followup" then
         if row.included then
             GameTooltip:AddLine("Uncheck to drop this quest and every quest after it.", 0.8, 0.8, 0.8, true)
@@ -2061,10 +2056,36 @@ local function showChainTip(row, owner)
         GameTooltip:AddLine("Earlier in the chain.", 0.8, 0.8, 0.8, true)
     end
     GameTooltip:Show()
+    buildingQuestTip = false
+end
+
+function ns.AddQuestDetails(questId, objectives)
+    if type(questId) ~= "number" then return end
+    addQuestBody(questId, objectives)
+    addContacts(questId)
+    addArea(questId)
+    addQuestKind(questId)
+    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(questId) then
+        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(questId)
+        if type(required) == "number" then
+            GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
+        end
+    end
+end
+
+function ns.KeepQuestTip(questId, rebuild)
+    ns.tipQuestId = questId
+    ns.tipRebuild = rebuild
+end
+
+function ns.ReleaseQuestTip()
+    ns.tipQuestId = nil
+    ns.tipRebuild = nil
+    GameTooltip:Hide()
 end
 
 local function hideQuestTip()
-    GameTooltip:Hide()
+    ns.ReleaseQuestTip()
 end
 
 local function paintExpand(button, open)
