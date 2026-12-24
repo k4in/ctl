@@ -590,11 +590,14 @@ local function readRecord(questId)
     if type(name) ~= "string" or name == "" then name = "Quest " .. questId end
     local level = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "questLevel") or nil
     if type(level) ~= "number" or level <= 0 then level = 0 end
+    local requiredLevel = type(ns.QuestRequiredLevel) == "function" and ns.QuestRequiredLevel(questId) or nil
+    if type(requiredLevel) ~= "number" or requiredLevel <= 0 then requiredLevel = 0 end
     local zone = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "zoneOrSort") or nil
     return {
         id = questId,
         name = name,
         level = level,
+        requiredLevel = requiredLevel,
         zone = type(zone) == "number" and zone or 0,
         skill = ns.QuestSkillLine(questId),
         breadcrumb = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "breadcrumbForQuestId") or nil,
@@ -768,6 +771,7 @@ local function memberRecord(questId)
         id = questId,
         name = type(ns.QuestName) == "function" and ns.QuestName(questId) or ("Quest " .. questId),
         level = 0,
+        requiredLevel = 0,
         zone = 0,
         skill = ns.QuestSkillLine(questId),
         exclusive = {},
@@ -848,6 +852,7 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
         openIndex = openIndex,
         name = open.name or ("Quest " .. openId),
         level = open.level or 0,
+        requiredLevel = open.requiredLevel or 0,
         ids = ids,
         zoneId = rootZone,
         groupName = place.name,

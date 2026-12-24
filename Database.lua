@@ -464,6 +464,43 @@ function ns.PlayerCanTake(questId)
     return true
 end
 
+-- Questie treats a missing requiredLevel as the quest level. Zero is missing.
+function ns.QuestRequiredLevel(questId)
+    if type(questId) ~= "number" then return nil end
+    local required = ns.QuestNumber(questId, "requiredLevel")
+    if type(required) == "number" and required > 0 then return required end
+    local questLevel = ns.QuestNumber(questId, "questLevel")
+    if type(questLevel) == "number" and questLevel > 0 then return questLevel end
+    return nil
+end
+
+function ns.QuestLevelLocked(questId)
+    local required = ns.QuestRequiredLevel(questId)
+    if type(required) ~= "number" then return false end
+    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    if type(player) ~= "number" or player <= 0 then return false end
+    return player < required
+end
+
+function ns.LevelLockSuffix(questId)
+    if not ns.QuestLevelLocked(questId) then return "" end
+    local required = ns.QuestRequiredLevel(questId)
+    if type(required) ~= "number" then return "" end
+    return "  |cffff8040needs " .. required .. "|r"
+end
+
+function ns.LevelGateUnlocked(plan)
+    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    if type(player) ~= "number" or player <= 0 then return false end
+    for _, stop in ipairs(plan and plan.steps or {}) do
+        if type(stop) == "table" and stop.kind == "level"
+            and type(stop.requiredLevel) == "number" and player >= stop.requiredLevel then
+            return true
+        end
+    end
+    return false
+end
+
 local COPY_BUDGET = 80
 local copyCallbacks, copyDriver
 
@@ -1177,6 +1214,14 @@ function ns.SyncStop(stop, row, inLog)
     end
     local questId = stop.questId
     if not present and type(questId) == "number" and ns.IsQuestDone(questId) then return true end
+    if stop.kind == "level" then
+        if present then return true end
+        if laterQuestInLog(questId, inLog) then return true end
+        local need = stop.requiredLevel
+        local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+        if type(need) == "number" and type(player) == "number" and player >= need then return true end
+        return false
+    end
     if stop.kind == "accept" then
         if present then return true end
         return laterQuestInLog(questId, inLog)
@@ -1386,13 +1431,16 @@ end
 function ns.KeepAcceptStep(stops, acceptOnly, keepAccept)
     if not acceptOnly then return stops end
     if not keepAccept or type(stops) ~= "table" then return {} end
+    local kept = {}
     for _, stop in ipairs(stops) do
-        if type(stop) == "table" and stop.kind == "accept" then
+        if type(stop) == "table" and stop.kind == "level" then
+            kept[#kept + 1] = stop
+        elseif type(stop) == "table" and stop.kind == "accept" then
             stop.acceptOnly = true
-            return { stop }
+            kept[#kept + 1] = stop
         end
     end
-    return {}
+    return kept
 end
 
 function ns.CollectStops(questId, spec)
@@ -1669,6 +1717,24 @@ function ns.CollectStops(questId, spec)
         table.insert(stops, 1, accept)
         for index = 2, #stops do
             stops[index].afterAccept = questId
+        end
+        if ns.QuestLevelLocked(questId) then
+            local required = ns.QuestRequiredLevel(questId)
+            local gate = {
+                questId = questId,
+                questName = questName,
+                kind = "level",
+                text = "Reach level " .. tostring(required),
+                areaId = 0,
+                requiredLevel = required,
+                followup = spec.followup and true or nil,
+                planned = spec.planned and true or nil,
+                afterTurnin = spec.afterTurnin,
+                afterAccept = spec.afterAccept,
+                icon = "event",
+            }
+            table.insert(stops, 1, gate)
+            accept.afterLevel = questId
         end
     end
 

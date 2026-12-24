@@ -139,6 +139,12 @@ local function questLines(questId, extra)
             lines[#lines + 1] = { text = "Area: " .. zone, r = 0.8, g = 0.85, b = 1 }
         end
     end
+    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(questId) then
+        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(questId)
+        if type(required) == "number" then
+            lines[#lines + 1] = { text = "Needs level " .. required .. " to accept.", r = 1, g = 0.5, b = 0.25 }
+        end
+    end
     return lines
 end
 
@@ -455,7 +461,8 @@ local function chainText(member, finished)
         tone = ns.ChainDoneColor or "|cff4c8c52"
     end
     local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(member.level, member.id) or ""
-    return member.index .. ".  " .. prefix .. tone .. (member.name or "Quest") .. "|r"
+    local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(member.id) or ""
+    return member.index .. ".  " .. prefix .. tone .. (member.name or "Quest") .. "|r" .. lock
 end
 
 local function paint()
@@ -550,8 +557,9 @@ local function paint()
         row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
         row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
         local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(quest.level, quest.openId) or ""
+        local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.openId) or ""
         local doneMark = quest.finished and "  |cff40ff40- done -|r" or ""
-        row.name:SetText(prefix .. "|cffffffff" .. (quest.name or "Quest") .. "|r" .. doneMark)
+        row.name:SetText(prefix .. "|cffffffff" .. (quest.name or "Quest") .. "|r" .. lock .. doneMark)
         row.check:SetChecked(included and true or false)
         if row.locked or row.finished or (blocked and not included) then
             row.check:Disable()

@@ -113,15 +113,20 @@ function ns.Say(message)
     print("|cffd4b44aClear the Log:|r " .. tostring(message))
 end
 
+function ns.PlayerLevel()
+    if type(UnitLevel) ~= "function" then return nil end
+    local ok, value = pcall(UnitLevel, "player")
+    if not ok then return nil end
+    value = ns.Plain(value)
+    if type(value) == "number" and value > 0 then return value end
+    return nil
+end
+
 -- How many levels below the player a quest stays green. The client knows the
 -- real range; 5 is the low-level classic value when no API answers.
 local greenLevel, greenRange
 function ns.GreenRange()
-    local player
-    if type(UnitLevel) == "function" then
-        local ok, value = pcall(UnitLevel, "player")
-        if ok then player = ns.Plain(value) end
-    end
+    local player = ns.PlayerLevel()
     if type(player) == "number" and player > 0 and greenLevel == player and type(greenRange) == "number" then
         return greenRange
     end
@@ -147,11 +152,7 @@ end
 -- Standard quest colors from the gap to the player: red, orange, yellow, green, gray.
 function ns.LevelTone(level)
     if type(level) ~= "number" or level <= 0 then return nil end
-    local player
-    if type(UnitLevel) == "function" then
-        local ok, value = pcall(UnitLevel, "player")
-        if ok then player = ns.Plain(value) end
-    end
+    local player = ns.PlayerLevel()
     if type(player) ~= "number" or player <= 0 then return 1, 0.82, 0 end
     local diff = level - player
     if diff >= 5 then return 1, 0.10, 0.10 end
@@ -731,7 +732,7 @@ end
 local pending = {}
 local IMMEDIATE = {
     manual = true, router = true, step = true, open = true, draw = true,
-    plan = true, skip = true, aside = true, visit = true,
+    plan = true, skip = true, aside = true, visit = true, level = true,
 }
 
 local function combatLocked()
@@ -1183,7 +1184,7 @@ end
 -- already a step, when auto-add is on and that quest is included.
 -- Finishing a step never does. A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
-    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
+    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit or reasons.level then
         return true
     end
     if reasons.accept and ns.CharDB().autoTrack == true then
@@ -1465,6 +1466,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         ns.RequestRefresh("log")
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         ns.RequestRefresh("zone")
+    elseif event == "PLAYER_LEVEL_UP" then
+        if ns.LevelGateUnlocked and ns.LevelGateUnlocked(ns.lastPlan) then
+            ns.RequestRefresh("level")
+        end
     end
 end)
 eventFrame:RegisterEvent("ADDON_LOADED")
@@ -1478,6 +1483,7 @@ eventFrame:RegisterEvent("QUEST_ACCEPTED")
 eventFrame:RegisterEvent("QUEST_REMOVED")
 eventFrame:RegisterEvent("QUEST_TURNED_IN")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+eventFrame:RegisterEvent("PLAYER_LEVEL_UP")
 
 SLASH_CLEARTHELOG1 = "/ctl"
 SLASH_CLEARTHELOG2 = "/clearthelog"

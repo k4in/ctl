@@ -896,6 +896,11 @@ local function stepCaption(stop, current)
         if type(label) ~= "string" or label == "" or label == tag then label = tag end
         return tag, label
     end
+    if stop.kind == "level" then
+        local need = stop.requiredLevel
+        local label = type(need) == "number" and tostring(need) or (stop.text or "")
+        return "Reach level", label
+    end
     local tag = "Objective"
     if stop.followup then tag = tag .. " · Follow-up" end
     return tag, stop.text or ""
@@ -977,7 +982,7 @@ local function currentDetails(stop)
     if not accepting and stop.note and stop.note ~= "" then meta[#meta + 1] = stop.note end
     if stop.dungeon then meta[#meta + 1] = DUNGEON_CODE .. "Dungeon Quest|r" end
     if stop.skipped then meta[#meta + 1] = "skipped" end
-    if ns.DBReady and ns.DBReady() and not ns.HasMapPoint(shown) then
+    if stop.kind ~= "level" and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(shown) then
         meta[#meta + 1] = "no map"
     end
     add(table.concat(meta, "   ·   "), 0.7, 0.7, 0.7)
@@ -1184,7 +1189,7 @@ local function paintCurrentCard(stop, index)
     currentCard.stop = stop
     currentCard.index = index
     currentCard:Show()
-    local showDrop = waitingToAccept(stop)
+    local showDrop = waitingToAccept(stop) or stop.kind == "level"
     local showAside = stop.kind == "objective" and not stop.skipped
     local marked = paintMark(currentCard, stop, true)
     local textLeft = marked and 40 or 12
@@ -1437,7 +1442,7 @@ local function fillSteps(steps)
             if stop.note and stop.note ~= "" then bits[#bits + 1] = stop.note end
             if stop.skipped then bits[#bits + 1] = "skipped" end
             if stop.parked and not stop.skipped then bits[#bits + 1] = "later" end
-            if ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
+            if stop.kind ~= "level" and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
                 bits[#bits + 1] = "no map"
             end
             row.sub:ClearAllPoints()
@@ -2006,6 +2011,12 @@ local function showQuestTip(row, owner)
     addArea(row.questId)
     if row.known == false then GameTooltip:AddLine("Not in QuestieDB.", 0.8, 0.8, 0.8) end
     addQuestKind(row.questId)
+    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(row.questId) then
+        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(row.questId)
+        if type(required) == "number" then
+            GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
+        end
+    end
     if row.pending then
         GameTooltip:AddLine("Accept this quest to continue the chain.", 1, 0.35, 0.35, true)
         GameTooltip:AddLine("Uncheck to remove this chain from the guide and the quest list.", 0.7, 0.7, 0.7, true)
@@ -2023,6 +2034,12 @@ local function showChainTip(row, owner)
     if type(row.level) == "number" and row.level > 0 and type(ns.LevelTone) == "function" then
         local r, g, b = ns.LevelTone(row.level)
         if r then GameTooltip:AddLine("Level " .. row.level, r, g, b) end
+    end
+    if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(row.memberId) then
+        local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(row.memberId)
+        if type(required) == "number" then
+            GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
+        end
     end
     addQuestBody(row.memberId, questObjectives(row.memberId))
     addContacts(row.memberId)
@@ -2066,7 +2083,8 @@ local function chainMemberText(member, finished, accepting)
     elseif finished then
         tone = CHAIN_DONE
     end
-    return member.index .. ".  " .. levelPrefix(member.level, member.id) .. tone .. (member.name or "Quest") .. "|r"
+    local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(member.id) or ""
+    return member.index .. ".  " .. levelPrefix(member.level, member.id) .. tone .. (member.name or "Quest") .. "|r" .. lock
 end
 
 local function tintCheck(check, r, g, b)
@@ -2421,7 +2439,8 @@ local function fillQuests(plan)
             local titleColor = quest.pending and CHAIN_ACCEPT or "|cffffffff"
             row.name:SetTextColor(1, 1, 1)
             row.name:SetAlpha(1)
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
+            local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.id) or ""
+            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. lock .. ready)
             row.check:SetChecked(quest.included and true or false)
             y = y + ROW_QUEST
 
@@ -2945,7 +2964,8 @@ local function paintQuestBlock(parent, y, headers, rows, members, list, mode)
             row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
             local ready = (quest.complete and not quest.pending and mode ~= "pick") and "  |cff40ff40- done -|r" or ""
             local titleColor = (mode ~= "pick" and quest.pending) and CHAIN_ACCEPT or "|cffffffff"
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
+            local lock = type(ns.LevelLockSuffix) == "function" and ns.LevelLockSuffix(quest.id) or ""
+            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. lock .. ready)
             row.check:SetChecked(true)
             y = y + ROW_QUEST
             if opened then

@@ -70,7 +70,7 @@ function ns.SplitHeld(stops)
     local db = ns.CharDB and ns.CharDB() or nil
     local skippedDb = type(db) == "table" and db.skipped or nil
     local asideDb = type(db) == "table" and db.aside or nil
-    local objectives, turnin, accept = {}, {}, {}
+    local objectives, turnin, accept, level = {}, {}, {}, {}
     for _, stop in ipairs(stops) do
         if type(stop) == "table" then
             local key = ns.StepKey(stop)
@@ -91,6 +91,8 @@ function ns.SplitHeld(stops)
                 accept[questId] = stop
             elseif stop.kind == "turnin" then
                 turnin[questId] = stop
+            elseif stop.kind == "level" then
+                level[questId] = stop
             end
         end
     end
@@ -102,6 +104,10 @@ function ns.SplitHeld(stops)
         local list = {}
         if stop.kind == "turnin" then
             for _, obj in ipairs(objectives[stop.questId] or {}) do list[#list + 1] = obj end
+        end
+        if stop.kind == "accept" then
+            local gate = level[stop.questId]
+            if gate then list[#list + 1] = gate end
         end
         if stop.afterAccept then
             local earlier = accept[stop.afterAccept]
@@ -173,11 +179,50 @@ function ns.ApplySkips(ordered)
         stop.parked = nil
         result[#result + 1] = stop
     end
+    result = ns.ParkLevelGates(result)
     result = ns.FitQuestLog(result)
     if type(ns.GuideEnd) == "function" then
         ns.PlaceGuideEnd(result, ns.GuideEnd())
     end
     return result
+end
+
+-- Level-gated quests stay behind the yellow route while other work remains.
+-- When nothing else is left, the Reach level step becomes current.
+function ns.ParkLevelGates(steps)
+    if type(steps) ~= "table" then return steps end
+    local gated = {}
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and stop.kind == "level" and type(stop.questId) == "number" then
+            gated[stop.questId] = true
+        end
+    end
+    if not next(gated) then return steps end
+    local hasOpenWork = false
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and not stop.parked and not stop.aside and not stop.skipped
+            and not gated[stop.questId] then
+            hasOpenWork = true
+            break
+        end
+    end
+    if not hasOpenWork then return steps end
+    local head, gates, tail = {}, {}, {}
+    for _, stop in ipairs(steps) do
+        if type(stop) ~= "table" then
+        elseif stop.aside or stop.skipped or (stop.parked and not gated[stop.questId]) then
+            tail[#tail + 1] = stop
+        elseif gated[stop.questId] then
+            stop.parked = true
+            stop.aside = nil
+            gates[#gates + 1] = stop
+        else
+            head[#head + 1] = stop
+        end
+    end
+    for _, stop in ipairs(gates) do head[#head + 1] = stop end
+    for _, stop in ipairs(tail) do head[#head + 1] = stop end
+    return head
 end
 
 -- An accept enters the Blizzard log. A turn-in leaves it. Travel order stays,
@@ -190,7 +235,7 @@ function ns.FitQuestLog(steps, occupied, inLog)
     if inLog == nil then inLog = ns.planLogIds end
     if type(inLog) ~= "table" then inLog = {} end
     local limit = ns.QUEST_LOG_LIMIT or 40
-    local objectives, turnin, accept = {}, {}, {}
+    local objectives, turnin, accept, level = {}, {}, {}, {}
     for _, stop in ipairs(steps) do
         if type(stop) == "table" then
             local id = stop.questId
@@ -205,6 +250,8 @@ function ns.FitQuestLog(steps, occupied, inLog)
                 accept[id] = stop
             elseif stop.kind == "turnin" then
                 turnin[id] = stop
+            elseif stop.kind == "level" then
+                level[id] = stop
             end
         end
     end
@@ -228,6 +275,10 @@ function ns.FitQuestLog(steps, occupied, inLog)
                     if not taken[obj] then return false end
                 end
             end
+        end
+        if stop.kind == "accept" then
+            local gate = level[stop.questId]
+            if gate and gate ~= stop and not taken[gate] then return false end
         end
         if stop.kind == "accept" and not inLog[stop.questId] and not accepted[stop.questId] then
             if occupied >= limit then return false end
@@ -1164,7 +1215,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
         if type(stop) == "table" then pool[#pool + 1] = stop end
     end
 
-    local objectives, turnin, accept = {}, {}, {}
+    local objectives, turnin, accept, level = {}, {}, {}, {}
     for _, stop in ipairs(pool) do
         local questId = stop.questId
         if stop.kind == "objective" then
@@ -1178,6 +1229,8 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
             accept[questId] = stop
         elseif stop.kind == "turnin" then
             turnin[questId] = stop
+        elseif stop.kind == "level" then
+            level[questId] = stop
         end
     end
 
@@ -1322,6 +1375,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
         emitting[stop] = true
         if stop.afterTurnin then emit(turnin[stop.afterTurnin]) end
         if stop.afterAccept then emit(accept[stop.afterAccept]) end
+        if stop.kind == "accept" then emit(level[stop.questId]) end
         if stop.kind == "turnin" then
             for _, obj in ipairs(objectives[stop.questId] or {}) do emit(obj) end
         end
