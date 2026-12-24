@@ -1186,8 +1186,12 @@ end
 -- already a step, when auto-add is on and that quest is included.
 -- Finishing a step never does. A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
-    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit or reasons.level then
+    if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
         return true
+    end
+    if reasons.level and ns.LevelUnlockNeedsRebuild then
+        local newLevel = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+        return ns.LevelUnlockNeedsRebuild(ns.lastPlan, ns.previousPlayerLevel, newLevel)
     end
     if reasons.accept and ns.CharDB().autoTrack == true then
         local live = rowsById(rows)
@@ -1277,6 +1281,14 @@ function ns.Refresh(reasons)
     local liveIds = {}
     for _, row in ipairs(rows) do liveIds[row.id] = true end
     ns.liveQuestIds = liveIds
+    -- A log update can land before PLAYER_LEVEL_UP. The new level still has to rebuild the guide.
+    local playerLevel = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    if type(playerLevel) == "number" and type(ns.guidePlayerLevel) == "number" and playerLevel > ns.guidePlayerLevel then
+        reasons.level = true
+        ns.previousPlayerLevel = ns.guidePlayerLevel
+    elseif reasons.level then
+        ns.previousPlayerLevel = ns.guidePlayerLevel
+    end
     -- DecideQuest turns auto-add off for a brand-new accept in this same refresh.
     -- That quest is not out yet. A quest that was already out, including after
     -- Reset, must stay out when login reports the accept again.
@@ -1348,6 +1360,7 @@ function ns.Refresh(reasons)
             plan.quests = ns.WithPendingQuests(ns.QuestView(rows), rows, plan.steps)
         end
         rememberHandoffs(plan, rows)
+        if type(playerLevel) == "number" then ns.guidePlayerLevel = playerLevel end
         ns.lastPlan, ns.lastErr = plan, err
         local fromIndex = ns.windowStart
         local first = type(fromIndex) == "number" and plan.steps and plan.steps[fromIndex] or nil
@@ -1392,6 +1405,7 @@ function ns.Refresh(reasons)
     end
     if ns.PaintOptions then ns.PaintOptions() end
     if ns.Render then ns.Render(plan, err) end
+    if type(playerLevel) == "number" then ns.guidePlayerLevel = playerLevel end
 end
 
 local function eventQuestId(first, second)
@@ -1469,9 +1483,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         ns.RequestRefresh("zone")
     elseif event == "PLAYER_LEVEL_UP" then
-        if ns.LevelGateUnlocked and ns.LevelGateUnlocked(ns.lastPlan) then
-            ns.RequestRefresh("level")
-        end
+        ns.RequestRefresh("level")
     elseif event == "QUEST_DATA_LOAD_RESULT" then
         local questId = ns.Plain and ns.Plain(arg1) or arg1
         local success = ns.Plain and ns.Plain(arg2) or arg2

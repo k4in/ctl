@@ -494,6 +494,25 @@ function ns.LevelGateUnlocked(plan)
     return false
 end
 
+-- A log refresh can drop the Reach level step before the level-up rebuild runs.
+-- The accept steps of those quests are still in the old order.
+function ns.LevelUnlockNeedsRebuild(plan, oldLevel, newLevel)
+    if ns.LevelGateUnlocked(plan) then return true end
+    if type(oldLevel) ~= "number" or type(newLevel) ~= "number" or newLevel <= oldLevel then
+        return false
+    end
+    for _, stop in ipairs(plan and plan.steps or {}) do
+        if type(stop) == "table" and stop.kind == "level" then return true end
+        if type(stop) == "table" and stop.kind == "accept" and type(stop.questId) == "number" then
+            local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(stop.questId)
+            if type(required) == "number" and oldLevel < required and newLevel >= required then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local COPY_BUDGET = 80
 local copyCallbacks, copyDriver
 
