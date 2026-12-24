@@ -558,6 +558,270 @@ local function hasPoint(stop)
         and type(stop.x) == "number" and type(stop.y) == "number"
 end
 
+-- A used spawn can count again after this many seconds.
+ns.SPAWN_RESET = 90
+
+local function clock()
+    if type(GetTime) == "function" then return GetTime() end
+    return 0
+end
+
+function ns.SpawnKey(point)
+    if type(point) ~= "table" or type(point.areaId) ~= "number" then return nil end
+    if type(point.x) ~= "number" or type(point.y) ~= "number" then return nil end
+    return string.format("%d:%.1f:%.1f", point.areaId, point.x, point.y)
+end
+
+local function coolMap(stop)
+    if type(stop) ~= "table" then return nil end
+    local key = ns.StepKey(stop)
+    ns.spawnCool = ns.spawnCool or {}
+    local map = ns.spawnCool[key]
+    if type(map) ~= "table" then
+        map = {}
+        ns.spawnCool[key] = map
+    end
+    stop.spawnCool = map
+    return map
+end
+
+function ns.RestoreSpawnCool(stop)
+    if type(stop) ~= "table" or stop.kind ~= "objective" then return end
+    coolMap(stop)
+end
+
+function ns.ClearSpawnCool(stop)
+    if type(stop) ~= "table" then return end
+    local key = ns.StepKey(stop)
+    if type(ns.spawnCool) == "table" then ns.spawnCool[key] = nil end
+    stop.spawnCool = nil
+end
+
+local function spawnFree(stop, point, now)
+    local map = type(stop) == "table" and stop.spawnCool or nil
+    local key = ns.SpawnKey(point)
+    if type(map) ~= "table" or not key then return true end
+    local untilTime = map[key]
+    return type(untilTime) ~= "number" or untilTime <= now
+end
+
+local function spawnDistance(from, point)
+    if type(point) ~= "table" then return 1e15 end
+    if type(from) ~= "table" or type(from.x) ~= "number" or type(from.y) ~= "number" then return 0 end
+    if type(from.areaId) == "number" and type(point.areaId) == "number" and from.areaId ~= point.areaId then
+        return 1e12
+    end
+    local dx, dy = point.x - from.x, point.y - from.y
+    return dx * dx + dy * dy
+end
+
+local function copyPoint(point)
+    return {
+        areaId = point.areaId,
+        x = point.x,
+        y = point.y,
+        name = point.name,
+    }
+end
+
+-- The next pin is the nearest spawn that is free. If every spawn is cooling,
+-- the one whose timer ends first stays the target.
+function ns.NextSpawn(stop, player, now)
+    if type(stop) ~= "table" or type(stop.spawns) ~= "table" or stop.spawns[1] == nil then return nil end
+    now = now or clock()
+    coolMap(stop)
+    local best, bestScore, cooling, coolingAt
+    for _, point in ipairs(stop.spawns) do
+        if spawnFree(stop, point, now) then
+            local score = spawnDistance(player, point)
+            if not bestScore or score < bestScore then
+                best, bestScore = point, score
+            end
+        else
+            local untilTime = stop.spawnCool[ns.SpawnKey(point)]
+            if type(untilTime) == "number" and (not coolingAt or untilTime < coolingAt) then
+                cooling, coolingAt = point, untilTime
+            end
+        end
+    end
+    return best or cooling
+end
+
+local function remainingNeed(stop)
+    local need = stop and stop.numRequired
+    if type(need) ~= "number" or need < 1 then return 1 end
+    local got = type(stop.numFulfilled) == "number" and stop.numFulfilled or 0
+    local left = need - got
+    if left < 1 then return 1 end
+    return left
+end
+
+-- Hidden steps stay off the guide. They are the spawn visits this objective
+-- still needs, used for the pin, the exit, and the walking time.
+function ns.HiddenTour(stop, from, now)
+    if type(stop) ~= "table" or stop.kind ~= "objective" then return false end
+    if type(stop.spawns) ~= "table" or stop.spawns[1] == nil then return false end
+    now = now or clock()
+    coolMap(stop)
+    local need = remainingNeed(stop)
+    local hidden, wait = {}, 0
+    local cursor = from
+    local used = {}
+    local guard = 0
+    while #hidden < need and guard < (need * 3) + #stop.spawns + 4 do
+        guard = guard + 1
+        local best, bestScore
+        for index, point in ipairs(stop.spawns) do
+            if not used[index] and spawnFree(stop, point, now) then
+                local score = spawnDistance(cursor, point)
+                if not bestScore or score < bestScore then
+                    best, bestScore = index, score
+                end
+            end
+        end
+        if not best then
+            local soonest, soonestAt
+            for index, point in ipairs(stop.spawns) do
+                local key = ns.SpawnKey(point)
+                local untilTime = key and stop.spawnCool[key]
+                if type(untilTime) == "number" and untilTime > now then
+                    if not soonestAt or untilTime < soonestAt then
+                        soonest, soonestAt = index, untilTime
+                    end
+                end
+            end
+            if soonest then
+                wait = wait + math.max(0, soonestAt - now)
+                now = soonestAt
+            else
+                now = now + ns.SPAWN_RESET
+                wait = wait + ns.SPAWN_RESET
+            end
+            used = {}
+        else
+            used[best] = true
+            local point = copyPoint(stop.spawns[best])
+            hidden[#hidden + 1] = point
+            cursor = point
+        end
+    end
+    if hidden[1] == nil then return false end
+    local first, last = hidden[1], hidden[#hidden]
+    local moved = stop.areaId ~= first.areaId or stop.x ~= first.x or stop.y ~= first.y
+    stop.areaId, stop.x, stop.y = first.areaId, first.x, first.y
+    if type(first.name) == "string" and first.name ~= "" then stop.sourceName = first.name end
+    stop.hidden = hidden
+    stop.waitSeconds = wait
+    stop.exitAreaId, stop.exitX, stop.exitY = last.areaId, last.x, last.y
+    stop.internalSeconds = wait
+    return moved
+end
+
+function ns.LeavePoint(stop)
+    if type(stop) ~= "table" then return stop end
+    if type(stop.exitX) == "number" and type(stop.exitY) == "number" then
+        return {
+            areaId = stop.exitAreaId or stop.areaId,
+            x = stop.exitX,
+            y = stop.exitY,
+            continent = stop.continent,
+        }
+    end
+    return stop
+end
+
+function ns.PlaceHiddenTours(steps, player)
+    if type(steps) ~= "table" then return false end
+    local previous = player
+    local moved = false
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and not stop.skipped and not stop.parked and not stop.aside then
+            if stop.kind == "objective" and ns.HiddenTour(stop, previous) then
+                moved = true
+            end
+            if hasPoint(stop) then previous = ns.LeavePoint(stop) end
+        end
+    end
+    return moved
+end
+
+function ns.MeasureHidden(stop, cost)
+    if type(stop) ~= "table" or type(cost) ~= "function" then return end
+    local sum = type(stop.waitSeconds) == "number" and stop.waitSeconds or 0
+    local hidden = stop.hidden
+    if type(hidden) == "table" then
+        for index = 2, #hidden do
+            local leg = cost(hidden[index - 1], hidden[index])
+            if type(leg) == "number" and leg >= 0 and leg < UNREACHABLE then
+                sum = sum + leg
+            end
+        end
+    end
+    stop.internalSeconds = sum
+end
+
+function ns.CoolSpawn(stop, point, now)
+    if type(stop) ~= "table" then return end
+    point = point or stop
+    local key = ns.SpawnKey(point)
+    if not key then return end
+    local map = coolMap(stop)
+    map[key] = (now or clock()) + ns.SPAWN_RESET
+end
+
+-- After a counter tick, cool the spawn the guide just used and move the pin.
+function ns.AdvanceObjectives(plan, player)
+    local steps = plan and plan.steps
+    if type(steps) ~= "table" then return false end
+    local now = clock()
+    local moved = false
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and stop.kind == "objective" and type(stop.spawns) == "table" then
+            coolMap(stop)
+            local got = type(stop.numFulfilled) == "number" and stop.numFulfilled or 0
+            local seen = stop.seenFulfilled
+            local pin = { areaId = stop.areaId, x = stop.x, y = stop.y }
+            if type(seen) == "number" and got > seen then
+                ns.CoolSpawn(stop, pin, now)
+                ns.HiddenTour(stop, player or pin, now)
+                moved = true
+            end
+            local nxt = ns.NextSpawn(stop, player or pin, now)
+            if nxt and (not spawnFree(stop, pin, now) or (type(seen) == "number" and got > seen)) then
+                if stop.areaId ~= nxt.areaId or stop.x ~= nxt.x or stop.y ~= nxt.y then
+                    stop.areaId, stop.x, stop.y = nxt.areaId, nxt.x, nxt.y
+                    if type(nxt.name) == "string" and nxt.name ~= "" then stop.sourceName = nxt.name end
+                    moved = true
+                end
+            end
+            stop.seenFulfilled = got
+        end
+    end
+    return moved
+end
+
+function ns.SpawnWaitLeft(plan, now)
+    local steps = plan and plan.steps
+    if type(steps) ~= "table" then return nil end
+    now = now or clock()
+    local current = type(ns.windowStart) == "number" and steps[ns.windowStart] or steps[1]
+    if type(current) ~= "table" or current.kind ~= "objective" or type(current.spawns) ~= "table" then
+        return nil
+    end
+    coolMap(current)
+    if spawnFree(current, current, now) then return nil end
+    local soonest
+    for _, point in ipairs(current.spawns) do
+        local key = ns.SpawnKey(point)
+        local untilTime = key and current.spawnCool[key]
+        if type(untilTime) == "number" and untilTime > now then
+            if not soonest or untilTime < soonest then soonest = untilTime end
+        end
+    end
+    if not soonest then return nil end
+    return math.max(0.1, soonest - now)
+end
+
 -- Flat work on top of travel. Kills, pickups, and talking scale with the
 -- remaining count. A mob drop uses the average Questie drop rate, so the
 -- expected kills are the remaining items divided by that rate, at the kill
@@ -618,6 +882,10 @@ function ns.TotalSeconds(steps)
     for _, stop in ipairs(steps) do
         if not stop.skipped then
             total = total + ns.WorkSeconds(stop)
+            local hidden = stop.internalSeconds
+            if type(hidden) == "number" and hidden > 0 then
+                total = total + hidden
+            end
             local leg = stop.travelSeconds
             if type(leg) == "number" and leg >= 0 and leg < UNREACHABLE then
                 total = total + leg
@@ -633,7 +901,7 @@ function ns.StampTravel(steps, player, cost)
     for _, stop in ipairs(steps) do
         stop.travelSeconds = nil
         if not stop.skipped and not stop.parked and not stop.aside and hasPoint(stop) then
-            local seconds = cost(previous, stop)
+            local seconds = cost(previous and ns.LeavePoint(previous) or previous, stop)
             if type(seconds) == "number" and seconds >= 0 and seconds < UNREACHABLE then
                 stop.travelSeconds = seconds
             end
@@ -1264,7 +1532,7 @@ end
 function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     player = player or {}
     cost = cost or function(fromStop, toStop)
-        return ns.CheapTravel(player, fromStop, toStop)
+        return ns.CheapTravel(player, fromStop and ns.LeavePoint(fromStop) or fromStop, toStop)
     end
     if not raw then
         stops = ns.MergeLevelGates(stops)
@@ -1372,7 +1640,8 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     if first == fixedEnd then first = nil end
 
     local function indexCost(from, to)
-        return cost(from > 0 and geo[from] or nil, geo[to])
+        local origin = from > 0 and geo[from] or nil
+        return cost(origin and ns.LeavePoint(origin) or origin, geo[to])
     end
 
     local search
@@ -1945,6 +2214,7 @@ function ns.BuildPlan(rows, player)
     end
 
     local ordered = ns.ApplySkips(ns.OrderStops(stops, objCount, player))
+    if ns.PlaceHiddenTours then ns.PlaceHiddenTours(ordered, player) end
     local plan = {
         quests = ns.WithPendingQuests(view, rows, ordered),
         steps = ordered,
@@ -2058,6 +2328,7 @@ function ns.ScheduleTour(plan, player, pinKey)
         return string.format("%d:%.3f:%.3f", area, x, y)
     end
     local function yieldingCost(fromStop, toStop)
+        fromStop = fromStop and ns.LeavePoint(fromStop) or fromStop
         local key = spotKey(fromStop) .. ">" .. spotKey(toStop)
         local cached = cache[key]
         if cached == nil then cached = capped[key] end
@@ -2093,6 +2364,7 @@ function ns.ScheduleTour(plan, player, pinKey)
         asked = 0
         ns.tourPassAsked = 0
         local moved = ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
+        if ns.PlaceHiddenTours(ordered, player) then moved = true end
         if moved and mappable >= 2 then
             asked = 0
             ns.tourPassAsked = 0
@@ -2101,6 +2373,12 @@ function ns.ScheduleTour(plan, player, pinKey)
             asked = 0
             ns.tourPassAsked = 0
             ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
+            ns.PlaceHiddenTours(ordered, player)
+        end
+        for _, stop in ipairs(ordered) do
+            if type(stop) == "table" and stop.kind == "objective" then
+                ns.MeasureHidden(stop, yieldingCost)
+            end
         end
         ns.StampTravel(ordered, player, yieldingCost)
         return ordered

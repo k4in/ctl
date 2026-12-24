@@ -914,7 +914,7 @@ local function spawnPoints(db, ids, idLimit, pointLimit)
                     if type(list) == "table" then
                         for _, coord in ipairs(list) do
                             if type(coord) == "table" and type(coord[1]) == "number" and type(coord[2]) == "number"
-                                and coord[1] >= 0 and coord[2] >= 0 then
+                                and ns.MapFraction(coord[1]) and ns.MapFraction(coord[2]) then
                                 points[#points + 1] = {
                                     areaId = areaId,
                                     x = coord[1],
@@ -1042,7 +1042,9 @@ end
 local function campedPoint(db, ids, player, preferArea)
     local points = spawnPoints(db, ids, 64, 500)
     if points[1] == nil then return nil end
-    return withPlaces(ns.CampPlaces(points, player, preferArea), player, preferArea)
+    local place = withPlaces(ns.CampPlaces(points, player, preferArea), player, preferArea)
+    if place then place.spawns = points end
+    return place
 end
 
 local function bestOfIds(db, ids, player, preferArea, limit)
@@ -1137,9 +1139,12 @@ end
 local function itemPoint(itemId, player, preferArea)
     if type(itemId) ~= "number" or itemId == 0 then return nil end
     local places = {}
+    local spawns = {}
     local function add(db, ids)
         if not ids then return end
-        local camps = ns.CampPlaces(spawnPoints(db, ids, 64, 500), player, preferArea)
+        local points = spawnPoints(db, ids, 64, 500)
+        for _, point in ipairs(points) do spawns[#spawns + 1] = point end
+        local camps = ns.CampPlaces(points, player, preferArea)
         if camps then
             for _, place in ipairs(camps) do places[#places + 1] = place end
         end
@@ -1151,7 +1156,9 @@ local function itemPoint(itemId, player, preferArea)
     if not objects and not npcs then
         add(NpcDB, vendorsForPlayer(idList("vendors", itemId)))
     end
-    return withPlaces(places, player, preferArea)
+    local active = withPlaces(places, player, preferArea)
+    if active and spawns[1] then active.spawns = spawns end
+    return active
 end
 
 local function norm(text)
@@ -1542,10 +1549,13 @@ function ns.CollectStops(questId, spec)
             sourceName = sourceName,
             icon = icon or "event",
             itemId = type(itemId) == "number" and itemId > 0 and itemId or nil,
-            places = point and point.places,
+            spawns = point and point.spawns,
             unmatched = line == nil,
         }
         applyProgress(stop, line)
+        stop.seenFulfilled = type(stop.numFulfilled) == "number" and stop.numFulfilled or 0
+        if ns.RestoreSpawnCool then ns.RestoreSpawnCool(stop) end
+        if ns.HiddenTour then ns.HiddenTour(stop, player) end
         queue[#queue + 1] = stop
     end
 
@@ -1558,7 +1568,7 @@ function ns.CollectStops(questId, spec)
                     local ids = entry[idIndex]
                     if type(ids) ~= "table" then ids = { ids } end
                     local icon = creatureIcon(entry, iconIndex, ids)
-                    -- A talk step is one NPC. Farm steps use every camp.
+                    -- A talk step is one NPC. Other objectives keep every spawn for the hidden tour.
                     local point = icon == "talk" and bestOfIds(NpcDB, ids, player, prefer, 8)
                         or campedPoint(NpcDB, ids, player, prefer)
                     local text = objectiveText(entry, textIndex, point and point.name or "Enemy")

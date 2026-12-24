@@ -19,7 +19,8 @@ function ns.ShouldPushRoute(reasons)
     end
     if reasons.step or reasons.manual or reasons.router or reasons.abandon
         or reasons.plan or reasons.skip or reasons.aside or reasons.visit or reasons.login
-        or reasons.rebuild or reasons.advance or reasons.handoff or reasons.level then
+        or reasons.rebuild or reasons.advance or reasons.handoff or reasons.level
+        or reasons.progress then
         return true
     end
     return false

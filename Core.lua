@@ -1053,6 +1053,20 @@ function ns.FollowupReserved(acceptId, fromId, live)
     return true
 end
 
+local spawnCoolToken = 0
+
+local function watchSpawnCool(plan)
+    spawnCoolToken = spawnCoolToken + 1
+    local token = spawnCoolToken
+    local wait = ns.SpawnWaitLeft and ns.SpawnWaitLeft(plan)
+    if type(wait) ~= "number" or wait <= 0 then return end
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then return end
+    C_Timer.After(wait, function()
+        if token ~= spawnCoolToken then return end
+        ns.Refresh({ progress = true })
+    end)
+end
+
 -- Finished steps leave the plan even when they are not the current step.
 function ns.DropFinishedSteps(plan, rows)
     if type(ns.SyncStop) ~= "function" then return false end
@@ -1069,6 +1083,7 @@ function ns.DropFinishedSteps(plan, rows)
         local row = stop.kind ~= "level" and byId[stop.questId] or nil
         if ns.SyncStop(stop, row, byId) then
             changed = true
+            if ns.ClearSpawnCool then ns.ClearSpawnCool(stop) end
             if ns.StepKey then
                 local key = ns.StepKey(stop)
                 if type(skipped) == "table" then skipped[key] = nil end
@@ -1327,6 +1342,9 @@ function ns.Refresh(reasons)
             reasons.advance = true
             if ns.CancelTour then ns.CancelTour() end
         end
+        if ns.AdvanceObjectives and ns.AdvanceObjectives(ns.lastPlan, ns.PlayerLocation and ns.PlayerLocation()) then
+            reasons.progress = true
+        end
     end
     if rebuild then
         reasons.rebuild = true
@@ -1352,6 +1370,7 @@ function ns.Refresh(reasons)
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end
         ns.windowStart = ns.OpenIndex and ns.OpenIndex(plan.steps) or nil
+        if ns.AdvanceObjectives then ns.AdvanceObjectives(plan, player) end
         if ns.ScheduleTour then
             local pin = reasons.plan and type(origin) == "table" and origin.key or nil
             ns.ScheduleTour(plan, player, pin)
@@ -1371,6 +1390,7 @@ function ns.Refresh(reasons)
         end
         if ns.PaintOptions then ns.PaintOptions() end
         if ns.Render then ns.Render(plan, err) end
+        watchSpawnCool(plan)
         return
     end
 
@@ -1378,7 +1398,7 @@ function ns.Refresh(reasons)
     ns.lastErr = err
     -- An unchanged log does not change the guide. Opening a window already painted it.
     if sameLog and not reasons.accept and not reasons.turnin and not reasons.advance
-        and not reasons.step and not reasons.router and not reasons.abandon then
+        and not reasons.step and not reasons.router and not reasons.abandon and not reasons.progress then
         if not (ns.ShouldPushRoute and ns.ShouldPushRoute(reasons)) then
             return
         end
@@ -1406,6 +1426,7 @@ function ns.Refresh(reasons)
     if ns.PaintOptions then ns.PaintOptions() end
     if ns.Render then ns.Render(plan, err) end
     if type(playerLevel) == "number" then ns.guidePlayerLevel = playerLevel end
+    watchSpawnCool(plan)
 end
 
 local function eventQuestId(first, second)
