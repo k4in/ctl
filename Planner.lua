@@ -23,29 +23,83 @@ function ns.StepKey(stop)
     return key
 end
 
--- The chosen visit stays the last active stop. Skipped and parked steps stay behind it.
+-- Quests the character cannot accept yet stay behind the end visit.
+-- The level-cap slider is separate: those objectives can already be accepted.
+local function cannotAcceptYet(stops)
+    local locked = {}
+    local inLog = ns.planLogIds
+    if type(inLog) ~= "table" then inLog = {} end
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" then
+            if stop.kind == "level" then
+                for _, id in ipairs(ns.LevelGateQuests(stop)) do
+                    locked[id] = true
+                end
+            elseif type(stop.questId) == "number" and inLog[stop.questId] == nil
+                and ns.QuestLevelLocked and ns.QuestLevelLocked(stop.questId) then
+                locked[stop.questId] = true
+            end
+        end
+    end
+    local changed = true
+    while changed do
+        changed = false
+        for _, stop in ipairs(stops) do
+            if type(stop) == "table" and type(stop.questId) == "number" and not locked[stop.questId] then
+                local previous = stop.afterTurnin or stop.afterAccept
+                if type(previous) == "number" and locked[previous] then
+                    locked[stop.questId] = true
+                    changed = true
+                end
+            end
+        end
+    end
+    return locked
+end
+
+local function staysBehindEnd(stop, locked)
+    if type(stop) ~= "table" then return false end
+    if stop.kind == "level" then return true end
+    return type(stop.questId) == "number" and locked[stop.questId] == true
+end
+
+-- The chosen visit stays last among quests the character can already take.
+-- Reach-level steps and quests that still need a higher level stay behind it.
 function ns.PlaceGuideEnd(stops, key)
     if type(stops) ~= "table" or type(key) ~= "string" or key == "" then return end
     local found
     for index, stop in ipairs(stops) do
-        if type(stop) == "table" and stop.visitKey == key and not stop.skipped and not stop.parked and not stop.aside then
+        if type(stop) == "table" and stop.visitKey == key and not stop.skipped then
             stop.guideEnd = true
             found = index
             break
         end
     end
     if not found then return end
-    local destination = #stops + 1
-    for index, stop in ipairs(stops) do
-        if type(stop) == "table" and (stop.parked or stop.aside or stop.skipped) then
-            destination = index
-            break
+    local ending = table.remove(stops, found)
+    ending.parked = nil
+    ending.aside = nil
+    local locked = cannotAcceptYet(stops)
+    local before, after = {}, {}
+    for _, stop in ipairs(stops) do
+        if staysBehindEnd(stop, locked) then
+            after[#after + 1] = stop
+        else
+            before[#before + 1] = stop
         end
     end
-    if found < destination then destination = destination - 1 end
-    if found == destination then return end
-    local stop = table.remove(stops, found)
-    table.insert(stops, destination, stop)
+    for index = #stops, 1, -1 do stops[index] = nil end
+    local count = 0
+    for _, stop in ipairs(before) do
+        count = count + 1
+        stops[count] = stop
+    end
+    count = count + 1
+    stops[count] = ending
+    for _, stop in ipairs(after) do
+        count = count + 1
+        stops[count] = stop
+    end
 end
 
 function ns.PromoteStep(steps, key)
