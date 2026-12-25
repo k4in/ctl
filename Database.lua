@@ -142,6 +142,7 @@ end
 
 -- 81 dungeon, 85 heroic. 62/88/89 are raids and stay unmarked.
 local tagCache = {}
+local fightCache = {}
 
 function ns.QuestTagId(questId)
     if type(questId) ~= "number" or questId <= 0 then return nil end
@@ -236,6 +237,7 @@ function ns.InvalidateQuestCache()
     callCache = {}
     tagCache = {}
     groupSizeCache = {}
+    fightCache = {}
     if type(ns.BumpChainCache) == "function" then ns.BumpChainCache() end
 end
 
@@ -509,8 +511,105 @@ function ns.LevelUnlockNeedsRebuild(plan, oldLevel, newLevel)
                 return true
             end
         end
+        if type(stop) == "table" and stop.kind == "objective" and type(stop.questId) == "number" then
+            local fight = ns.QuestFightLevel and ns.QuestFightLevel(stop.questId)
+            local cap = ns.LevelCap and ns.LevelCap() or 3
+            if type(fight) == "number" and fight - oldLevel > cap and fight - newLevel <= cap then
+                return true
+            end
+        end
     end
     return false
+end
+
+-- Highest combat level this quest asks for. Quest level covers talk and
+-- explore steps. Kill and collect steps also use the objective mobs.
+function ns.QuestFightLevel(questId)
+    if type(questId) ~= "number" or questId <= 0 then return nil end
+    local cached = fightCache[questId]
+    if cached ~= nil then
+        if cached == false then return nil end
+        return cached
+    end
+    local best = ns.QuestNumber(questId, "questLevel") or 0
+    local function raiseNpc(id)
+        if type(id) ~= "number" or id <= 0 or type(NpcDB) ~= "table" then return end
+        local level
+        if type(NpcDB.maxLevel) == "function" then
+            local ok, value = pcall(NpcDB.maxLevel, id)
+            if ok and type(value) == "number" and value > 0 then level = value end
+        end
+        if not level and type(NpcDB.minLevel) == "function" then
+            local ok, value = pcall(NpcDB.minLevel, id)
+            if ok and type(value) == "number" and value > 0 then level = value end
+        end
+        if level and level > best then best = level end
+    end
+    local function raiseIds(ids)
+        if type(ids) == "number" then
+            raiseNpc(ids)
+            return
+        end
+        if type(ids) ~= "table" then return end
+        for _, id in ipairs(ids) do raiseNpc(id) end
+    end
+    local function raiseItem(itemId)
+        if type(itemId) ~= "number" or itemId <= 0 then return end
+        if type(ItemDB) ~= "table" or type(ItemDB.npcDrops) ~= "function" then return end
+        local ok, drops = pcall(ItemDB.npcDrops, itemId)
+        if ok then raiseIds(drops) end
+    end
+    local objectives = ns.QuestCall(questId, "objectives")
+    if type(objectives) == "table" then
+        for _, listIndex in ipairs({ 1, 5 }) do
+            local list = objectives[listIndex]
+            if type(list) == "table" then
+                for _, entry in ipairs(list) do
+                    if type(entry) == "table" then
+                        raiseIds(entry[1])
+                    end
+                end
+            end
+        end
+        if type(objectives[3]) == "table" then
+            for _, entry in ipairs(objectives[3]) do
+                if type(entry) == "table" then raiseItem(entry[1]) end
+            end
+        end
+        if type(objectives[6]) == "table" then
+            for _, entry in ipairs(objectives[6]) do
+                if type(entry) == "table" then raiseItem(entry[3]) end
+            end
+        end
+    end
+    if best <= 0 then
+        fightCache[questId] = false
+        return nil
+    end
+    fightCache[questId] = best
+    return best
+end
+
+-- How many levels above the player an objective may sit and still stay in
+-- the front of the route. Accepting the quest uses the required level instead.
+function ns.LevelCap()
+    local db = type(ns.CharDB) == "function" and ns.CharDB() or nil
+    local cap = type(db) == "table" and db.levelCap or 3
+    if type(cap) ~= "number" then cap = 3 end
+    cap = math.floor(cap + 0.5)
+    if cap < -2 then return -2 end
+    if cap > 5 then return 5 end
+    return cap
+end
+
+function ns.ObjectiveOverCap(stop)
+    if type(stop) ~= "table" or stop.kind ~= "objective" or type(stop.questId) ~= "number" then
+        return false
+    end
+    local fight = ns.QuestFightLevel(stop.questId)
+    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    if type(fight) ~= "number" or type(player) ~= "number" or player <= 0 then return false end
+    return fight - player > ns.LevelCap()
 end
 
 local COPY_BUDGET = 80

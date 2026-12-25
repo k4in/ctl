@@ -170,6 +170,7 @@ function ns.CharDB()
             tracked = {}, chain = {}, decided = {},
             ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {}, picked = {},
             autoTrack = true,
+            levelCap = 3,
             navigating = false, guideShown = false,
             utility = {}, custom = {}, customSeq = 1, guideEnd = nil,
         }
@@ -208,6 +209,10 @@ function ns.CharDB()
     if db.guideShown ~= true then db.guideShown = false end
     db.refreshAccept, db.refreshTurnin, db.refreshObjective = nil, nil, nil
     if db.autoTrack == nil then db.autoTrack = true end
+    if type(db.levelCap) ~= "number" then db.levelCap = 3 end
+    db.levelCap = math.floor(db.levelCap + 0.5)
+    if db.levelCap < -2 then db.levelCap = -2 end
+    if db.levelCap > 5 then db.levelCap = 5 end
     if db.autoTurnIn ~= true then db.autoTurnIn = false end
     if db.autoAcceptQuest ~= true then db.autoAcceptQuest = false end
     db.autoChain = nil
@@ -1380,6 +1385,7 @@ function ns.Refresh(reasons)
         end
         rememberHandoffs(plan, rows)
         if type(playerLevel) == "number" then ns.guidePlayerLevel = playerLevel end
+        if ns.LevelCap then ns.guideLevelCap = ns.LevelCap() end
         ns.lastPlan, ns.lastErr = plan, err
         local fromIndex = ns.windowStart
         local first = type(fromIndex) == "number" and plan.steps and plan.steps[fromIndex] or nil

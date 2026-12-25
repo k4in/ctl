@@ -220,8 +220,8 @@ local function clip(line)
     if line.SetMaxLines then line:SetMaxLines(1) end
 end
 
-local options = chrome("ClearTheLogOptions", 480, 360, "posOptions", -260, 40, nil, {
-    minW = 440, minH = 340, sizeKey = "sizeOptions",
+local options = chrome("ClearTheLogOptions", 480, 460, "posOptions", -260, 40, nil, {
+    minW = 440, minH = 420, sizeKey = "sizeOptions",
 })
 options.title:SetText(ns.TITLE)
 local addonVersion = ""
@@ -286,6 +286,50 @@ section(options, "Quest dialogs", -200)
 addToggle("Turn in completed quests", -224, "autoTurnIn", "Turn in automatically", "Turns in every completed quest when you talk to someone. A reward choice waits for you. An item quest in the guide is confirmed too.")
 addToggle("Accept planned quests", -250, "autoAcceptQuest", "Accept automatically", "Accepts a quest only when it is already a step in the guide.")
 
+section(options, "Objectives", -286)
+
+options.capUi = {}
+options.capUi.label = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+options.capUi.label:SetPoint("TOPLEFT", 28, -310)
+options.capUi.label:SetText("Level cap")
+options.capUi.value = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+options.capUi.value:SetPoint("LEFT", options.capUi.label, "RIGHT", 8, 0)
+options.capUi.slider = CreateFrame("Slider", "ClearTheLogLevelCap", options, "OptionsSliderTemplate")
+options.capUi.slider:SetPoint("TOPLEFT", 28, -338)
+options.capUi.slider:SetWidth(280)
+options.capUi.slider:SetMinMaxValues(-2, 5)
+options.capUi.slider:SetValueStep(1)
+if options.capUi.slider.SetObeyStepOnDrag then options.capUi.slider:SetObeyStepOnDrag(true) end
+if _G.ClearTheLogLevelCapLow then _G.ClearTheLogLevelCapLow:SetText("-2") end
+if _G.ClearTheLogLevelCapHigh then _G.ClearTheLogLevelCapHigh:SetText("+5") end
+if _G.ClearTheLogLevelCapText then _G.ClearTheLogLevelCapText:SetText("") end
+bindTip(options.capUi.slider, "Level cap", "Objectives harder than this stay behind the route. You can still accept the quest. Refresh the guide to apply a new value.")
+options.capUi.hint = options:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+options.capUi.hint:SetPoint("TOPLEFT", 28, -372)
+options.capUi.hint:SetPoint("RIGHT", options, "RIGHT", -28, 0)
+options.capUi.hint:SetJustifyH("LEFT")
+options.capUi.hint:SetWordWrap(true)
+function options.capUi.paint()
+    local db = ns.ready and ns.CharDB() or {}
+    local current = type(db.levelCap) == "number" and db.levelCap or 3
+    options.capUi.value:SetText(current > 0 and ("+" .. current) or tostring(current))
+    if type(ns.guideLevelCap) == "number" and ns.guideLevelCap ~= current then
+        options.capUi.hint:SetText("Refresh the guide to apply this cap.")
+        options.capUi.hint:SetTextColor(1, 0.82, 0.45)
+    else
+        options.capUi.hint:SetText("Objectives above this gap wait. Accepting stays available.")
+        options.capUi.hint:SetTextColor(0.65, 0.65, 0.65)
+    end
+end
+options.capUi.slider:SetScript("OnValueChanged", function(_, value)
+    if silent or not ns.ready then return end
+    value = math.floor((tonumber(value) or 3) + 0.5)
+    if value < -2 then value = -2 end
+    if value > 5 then value = 5 end
+    ns.CharDB().levelCap = value
+    options.capUi.paint()
+end)
+
 local guideButton = CreateFrame("Button", nil, options, "UIPanelButtonTemplate")
 guideButton:SetSize(170, 24)
 guideButton:SetPoint("BOTTOMLEFT", 24, 18)
@@ -308,6 +352,10 @@ function ns.PaintOptions()
     local db = ns.ready and ns.CharDB() or {}
     for field, box in pairs(optionBoxes) do
         box:SetChecked(db[field] and true or false)
+    end
+    if options.capUi and options.capUi.slider then
+        options.capUi.slider:SetValue(type(db.levelCap) == "number" and db.levelCap or 3)
+        options.capUi.paint()
     end
     local missing
     if ns.SpfReady and not ns.SpfReady() then

@@ -98,7 +98,25 @@ function ns.SplitHeld(stops)
             end
         end
     end
+    -- Over-cap objectives wait behind the route. Accepting the quest stays open.
+    -- If every remaining objective is over the cap, they stay in the route.
+    local readyObjective = false
+    for _, stop in ipairs(stops) do
+        if type(stop) == "table" and stop.kind == "objective" and not stop.skipped and not stop.aside
+            and not (ns.ObjectiveOverCap and ns.ObjectiveOverCap(stop)) then
+            readyObjective = true
+            break
+        end
+    end
     local held = {}
+    if readyObjective then
+        for _, stop in ipairs(stops) do
+            if type(stop) == "table" and stop.kind == "objective" and not stop.skipped and not stop.aside
+                and ns.ObjectiveOverCap and ns.ObjectiveOverCap(stop) then
+                held[stop] = true
+            end
+        end
+    end
     for _, stop in ipairs(stops) do
         if type(stop) == "table" and (stop.skipped or stop.aside) then held[stop] = true end
     end
