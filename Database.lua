@@ -513,7 +513,7 @@ function ns.LevelUnlockNeedsRebuild(plan, oldLevel, newLevel)
         end
         if type(stop) == "table" and stop.kind == "objective" and type(stop.questId) == "number" then
             local fight = ns.QuestFightLevel and ns.QuestFightLevel(stop.questId)
-            local cap = ns.LevelCap and ns.LevelCap() or 3
+            local cap = ns.LevelCap and ns.LevelCap() or 1
             if type(fight) == "number" and fight - oldLevel > cap and fight - newLevel <= cap then
                 return true
             end
@@ -594,8 +594,8 @@ end
 -- the front of the route. Accepting the quest uses the required level instead.
 function ns.LevelCap()
     local db = type(ns.CharDB) == "function" and ns.CharDB() or nil
-    local cap = type(db) == "table" and db.levelCap or 3
-    if type(cap) ~= "number" then cap = 3 end
+    local cap = type(db) == "table" and db.levelCap or 1
+    if type(cap) ~= "number" then cap = 1 end
     cap = math.floor(cap + 0.5)
     if cap < -2 then return -2 end
     if cap > 5 then return 5 end

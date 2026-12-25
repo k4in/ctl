@@ -311,7 +311,7 @@ options.capUi.hint:SetJustifyH("LEFT")
 options.capUi.hint:SetWordWrap(true)
 function options.capUi.paint()
     local db = ns.ready and ns.CharDB() or {}
-    local current = type(db.levelCap) == "number" and db.levelCap or 3
+    local current = type(db.levelCap) == "number" and db.levelCap or 1
     options.capUi.value:SetText(current > 0 and ("+" .. current) or tostring(current))
     if type(ns.guideLevelCap) == "number" and ns.guideLevelCap ~= current then
         options.capUi.hint:SetText("Refresh the guide to apply this cap.")
@@ -323,7 +323,7 @@ function options.capUi.paint()
 end
 options.capUi.slider:SetScript("OnValueChanged", function(_, value)
     if silent or not ns.ready then return end
-    value = math.floor((tonumber(value) or 3) + 0.5)
+    value = math.floor((tonumber(value) or 1) + 0.5)
     if value < -2 then value = -2 end
     if value > 5 then value = 5 end
     ns.CharDB().levelCap = value
@@ -354,7 +354,7 @@ function ns.PaintOptions()
         box:SetChecked(db[field] and true or false)
     end
     if options.capUi and options.capUi.slider then
-        options.capUi.slider:SetValue(type(db.levelCap) == "number" and db.levelCap or 3)
+        options.capUi.slider:SetValue(type(db.levelCap) == "number" and db.levelCap or 1)
         options.capUi.paint()
     end
     local missing

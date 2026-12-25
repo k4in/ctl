@@ -169,8 +169,8 @@ function ns.CharDB()
         return {
             tracked = {}, chain = {}, decided = {},
             ignored = {}, selected = {}, chainOff = {}, chainThrough = {}, skipped = {}, aside = {}, acceptOnly = {}, picked = {},
-            autoTrack = true,
-            levelCap = 3,
+            autoTrack = false,
+            levelCap = 1,
             navigating = false, guideShown = false,
             utility = {}, custom = {}, customSeq = 1, guideEnd = nil,
         }
@@ -208,8 +208,15 @@ function ns.CharDB()
     db.router = nil
     if db.guideShown ~= true then db.guideShown = false end
     db.refreshAccept, db.refreshTurnin, db.refreshObjective = nil, nil, nil
-    if db.autoTrack == nil then db.autoTrack = true end
-    if type(db.levelCap) ~= "number" then db.levelCap = 3 end
+    if db.autoTrack == nil then db.autoTrack = false end
+    if type(db.levelCap) ~= "number" then db.levelCap = 1 end
+    -- 0.3.61 changes the defaults. Apply them once to characters that still
+    -- carry the previous defaults, then leave later choices alone.
+    if db.optionDefaults ~= 2 then
+        if db.autoTrack == true then db.autoTrack = false end
+        if db.levelCap == 3 then db.levelCap = 1 end
+        db.optionDefaults = 2
+    end
     db.levelCap = math.floor(db.levelCap + 0.5)
     if db.levelCap < -2 then db.levelCap = -2 end
     if db.levelCap > 5 then db.levelCap = 5 end
