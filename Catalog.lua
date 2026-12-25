@@ -221,7 +221,12 @@ function ns.CatalogPlacement(zoneOrSort, dungeon)
         return { rank = 4, name = "Other", group = label, zoneId = zoneOrSort }
     end
     if dungeon then
-        return { rank = 4, name = "Other", group = "Dungeons", zoneId = zoneOrSort }
+        local label = type(ns.DungeonName) == "function" and ns.DungeonName(zoneOrSort) or nil
+        if type(label) ~= "string" or label == "" then
+            label = areaLabel(zoneOrSort)
+            if label == "No zone" or label == ("Area " .. zoneOrSort) then label = "Dungeons" end
+        end
+        return { rank = 4, name = "Dungeons", group = label, zoneId = zoneOrSort }
     end
     local groupId = zoneOrSort
     if type(ns.ZoneGroup) == "function" then

@@ -28,6 +28,7 @@ function ns.DBReady()
 end
 
 local dungeonAreas
+local dungeonNames
 local dungeonTable
 
 -- Battlegrounds, the tram, and city portals are in Questie's dungeon table. They are not entrances.
@@ -38,14 +39,23 @@ local SKIP_ENTRANCE = {
 
 local function loadDungeonAreas(private)
     dungeonAreas = {}
+    dungeonNames = {}
     dungeonTable = private and private.dungeons
     local dungeons = dungeonTable
     if type(dungeons) ~= "table" then return end
     for areaId, entry in pairs(dungeons) do
-        if type(areaId) == "number" and areaId > 0 then dungeonAreas[areaId] = true end
+        if type(areaId) == "number" and areaId > 0 then
+            dungeonAreas[areaId] = true
+            local name = type(entry) == "table" and entry[1] or nil
+            if type(name) == "string" and name ~= "" then dungeonNames[areaId] = name end
+        end
         if type(entry) == "table" and type(entry[2]) == "table" then
+            local name = type(entry[1]) == "string" and entry[1] ~= "" and entry[1] or nil
             for _, alt in ipairs(entry[2]) do
-                if type(alt) == "number" and alt > 0 then dungeonAreas[alt] = true end
+                if type(alt) == "number" and alt > 0 then
+                    dungeonAreas[alt] = true
+                    if name then dungeonNames[alt] = name end
+                end
             end
         end
     end
@@ -193,6 +203,14 @@ function ns.IsDungeonArea(areaId)
     if type(areaId) ~= "number" or areaId <= 0 then return false end
     if ns.dbOpen == nil then ns.OpenDatabase() end
     return type(dungeonAreas) == "table" and dungeonAreas[areaId] == true
+end
+
+function ns.DungeonName(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    local name = type(dungeonNames) == "table" and dungeonNames[areaId] or nil
+    if type(name) == "string" and name ~= "" then return name end
+    return nil
 end
 
 -- 0 means the quest does not ask for a group.
