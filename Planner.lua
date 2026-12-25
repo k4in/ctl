@@ -395,8 +395,9 @@ local function dungeonRunStop(dungeonId, player)
     }
 end
 
--- Ready inside steps of one dungeon stay together behind one entrance step.
--- A later inside step waits when an outdoor turn-in or accept still comes first.
+-- Outdoor accepts of a dungeon quest come before the one run. Inside order is
+-- only the list under that entrance. A later run starts only when an outdoor
+-- turn-in unlocks a new inside step.
 function ns.PlaceDungeonRuns(steps)
     if type(steps) ~= "table" then return steps end
     local pool, skippedRun = {}, {}
@@ -468,9 +469,46 @@ function ns.PlaceDungeonRuns(steps)
         return true
     end
 
+    local questDungeon = {}
+    for _, stop in ipairs(pool) do
+        local dungeonId = readyStep(stop) and ns.StepDungeon(stop) or nil
+        if dungeonId and type(stop.questId) == "number" then
+            questDungeon[stop.questId] = dungeonId
+        end
+    end
+
+    local endAt = #pool + 1
+    for index, stop in ipairs(pool) do
+        if stop.guideEnd then endAt = index break end
+    end
+
+    local function dependsOnDungeon(stop, dungeonId, seen)
+        if type(stop) ~= "table" then return false end
+        seen = seen or {}
+        if seen[stop] then return false end
+        seen[stop] = true
+        if ns.StepDungeon(stop) == dungeonId then return true end
+        for _, earlier in ipairs(predecessors(stop)) do
+            if dependsOnDungeon(earlier, dungeonId, seen) then return true end
+        end
+        return false
+    end
+
+    local function waitingAccept(dungeonId, placed)
+        for index, stop in ipairs(pool) do
+            if index < endAt and not placed[stop] and readyStep(stop) and stop.kind == "accept"
+                and questDungeon[stop.questId] == dungeonId and ns.StepDungeon(stop) ~= dungeonId
+                and not dependsOnDungeon(stop, dungeonId) then
+                return true
+            end
+        end
+        return false
+    end
+
     local player = type(ns.PlayerLocation) == "function" and ns.PlayerLocation() or nil
     local insideNow = playerDungeon()
     local taken, placed = {}, {}
+    local heldInside, heldTurnin = {}, {}
     local result = {}
     local function emit(stop)
         if not stop or taken[stop] then return end
@@ -479,43 +517,79 @@ function ns.PlaceDungeonRuns(steps)
         result[#result + 1] = stop
     end
 
-    for _, stop in ipairs(pool) do
-        if not taken[stop] then
-            local dungeonId = readyStep(stop) and ns.StepDungeon(stop) or nil
-            local blockSet = {}
-            if dungeonId and unlocked(stop, placed, blockSet) then
-                local block = {}
-                local added = true
-                while added do
-                    added = false
-                    for _, cand in ipairs(pool) do
-                        if not taken[cand] and not blockSet[cand] and readyStep(cand)
-                            and ns.StepDungeon(cand) == dungeonId and unlocked(cand, placed, blockSet) then
-                            block[#block + 1] = cand
-                            blockSet[cand] = true
-                            added = true
-                        end
-                    end
+    local function flush(dungeonId)
+        if waitingAccept(dungeonId, placed) then return false end
+        local block, blockSet = {}, {}
+        local added = true
+        while added do
+            added = false
+            for _, cand in ipairs(pool) do
+                if not taken[cand] and not blockSet[cand] and readyStep(cand)
+                    and ns.StepDungeon(cand) == dungeonId and unlocked(cand, placed, blockSet) then
+                    block[#block + 1] = cand
+                    blockSet[cand] = true
+                    added = true
                 end
-                if #block > 0 then
-                    if insideNow ~= dungeonId and not skippedRun[dungeonId] then
-                        emit(dungeonRunStop(dungeonId, player))
-                    end
-                    for _, cand in ipairs(block) do
-                        cand.dungeonInside = dungeonId
-                        if not (ns.HasMapPoint and ns.HasMapPoint(cand)) then
-                            cand.areaId = dungeonId
-                        end
-                        emit(cand)
-                    end
-                else
-                    emit(stop)
-                end
-            else
-                emit(stop)
+            end
+        end
+        if #block == 0 then return false end
+        if insideNow ~= dungeonId and not skippedRun[dungeonId] then
+            emit(dungeonRunStop(dungeonId, player))
+        end
+        for _, cand in ipairs(block) do
+            cand.dungeonInside = dungeonId
+            if not (ns.HasMapPoint and ns.HasMapPoint(cand)) then
+                cand.areaId = dungeonId
+            end
+            emit(cand)
+        end
+        heldInside[dungeonId] = nil
+        local turnins = heldTurnin[dungeonId]
+        heldTurnin[dungeonId] = nil
+        if type(turnins) == "table" then
+            for _, stop in ipairs(turnins) do
+                if unlocked(stop, placed, {}) then emit(stop) end
+            end
+        end
+        return true
+    end
+
+    local function flushReady()
+        local flushed = true
+        while flushed do
+            flushed = false
+            for dungeonId, held in pairs(heldInside) do
+                if held and flush(dungeonId) then flushed = true end
             end
         end
     end
+
+    for _, stop in ipairs(pool) do
+        if not taken[stop] then
+            local dungeonId = readyStep(stop) and ns.StepDungeon(stop) or nil
+            if dungeonId then
+                heldInside[dungeonId] = true
+                flushReady()
+            elseif readyStep(stop) and stop.kind == "turnin" and questDungeon[stop.questId]
+                and heldInside[questDungeon[stop.questId]] then
+                local dungeonId = questDungeon[stop.questId]
+                local list = heldTurnin[dungeonId]
+                if not list then
+                    list = {}
+                    heldTurnin[dungeonId] = list
+                end
+                list[#list + 1] = stop
+            else
+                emit(stop)
+                flushReady()
+            end
+        end
+    end
+    for dungeonId in pairs(heldInside) do flush(dungeonId) end
+    for _, list in pairs(heldTurnin) do
+        for _, stop in ipairs(list) do emit(stop) end
+    end
+    for _, stop in ipairs(pool) do emit(stop) end
     return result
 end
 
@@ -807,8 +881,10 @@ local FAR_WORLD = 100000000
 local UNREACHABLE = 1000000
 
 local function hasPoint(stop)
-    return type(stop) == "table"
-        and type(stop.areaId) == "number" and stop.areaId > 0
+    if type(stop) ~= "table" then return false end
+    -- Inside a dungeon the entrance is the travel step. Interior points stay off the tour.
+    if ns.StepDungeon and ns.StepDungeon(stop) then return false end
+    return type(stop.areaId) == "number" and stop.areaId > 0
         and type(stop.x) == "number" and type(stop.y) == "number"
 end
 
@@ -1010,7 +1086,7 @@ function ns.PlaceHiddenTours(steps, player)
     local moved = false
     for _, stop in ipairs(steps) do
         if type(stop) == "table" and not stop.skipped and not stop.parked and not stop.aside then
-            if stop.kind == "objective" and ns.HiddenTour(stop, previous) then
+            if stop.kind == "objective" and not (ns.StepDungeon and ns.StepDungeon(stop)) and ns.HiddenTour(stop, previous) then
                 moved = true
             end
             if hasPoint(stop) then previous = ns.LeavePoint(stop) end
@@ -2568,7 +2644,7 @@ function ns.ScheduleTour(plan, player, pinKey)
     end
     local mappable = 0
     for _, stop in ipairs(steps) do
-        if travelPoint(stop) then mappable = mappable + 1 end
+        if travelPoint(stop) and not (ns.StepDungeon and ns.StepDungeon(stop)) then mappable = mappable + 1 end
     end
     if mappable < 1 then
         ns.travelReady = true
@@ -2651,7 +2727,7 @@ function ns.ScheduleTour(plan, player, pinKey)
             ns.PlaceHiddenTours(ordered, player)
         end
         for _, stop in ipairs(ordered) do
-            if type(stop) == "table" and stop.kind == "objective" then
+            if type(stop) == "table" and stop.kind == "objective" and not (ns.StepDungeon and ns.StepDungeon(stop)) then
                 ns.MeasureHidden(stop, yieldingCost)
             end
         end
