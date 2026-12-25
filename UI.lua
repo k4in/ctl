@@ -864,7 +864,7 @@ local function stepRow(parent)
         elseif stop.kind == "level" and type(stop.questId) == "number" then
             GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
         end
-        GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
+        GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -942,31 +942,33 @@ end
 
 -- Turn-in and accept steps name the quest. Objectives keep their own text.
 local function stepCaption(stop, current)
+    local tag, label
     if stop.kind == "accept" then
         local name = stop.acceptName
         if type(name) ~= "string" or name == "" then name = questTitle(stop) end
-        return stop.acceptOnly and "Accept only" or "Accept", name
-    end
-    if stop.kind == "turnin" then
-        local tag = "Turn in"
+        tag, label = stop.acceptOnly and "Accept only" or "Accept", name
+    elseif stop.kind == "turnin" then
+        tag = "Turn in"
         if stop.followup then tag = tag .. " · Follow-up" end
-        return tag, questTitle(stop)
-    end
-    if stop.kind == "visit" then
-        local tag = stop.questName or "Visit"
+        label = questTitle(stop)
+    elseif stop.kind == "visit" then
+        tag = stop.questName or "Visit"
         if stop.guideEnd then tag = tag .. " · End" end
-        local label = stop.text
+        label = stop.text
         if type(label) ~= "string" or label == "" or label == tag then label = tag end
-        return tag, label
-    end
-    if stop.kind == "level" then
+    elseif stop.kind == "level" then
         local need = stop.requiredLevel
-        local label = type(need) == "number" and tostring(need) or (stop.text or "")
-        return "Reach level", label
+        tag = "Reach level"
+        label = type(need) == "number" and tostring(need) or (stop.text or "")
+    else
+        tag = "Objective"
+        if stop.followup then tag = tag .. " · Follow-up" end
+        label = stop.text or ""
     end
-    local tag = "Objective"
-    if stop.followup then tag = tag .. " · Follow-up" end
-    return tag, stop.text or ""
+    if type(ns.GuideStart) == "function" and type(ns.StepKey) == "function" and ns.GuideStart() == ns.StepKey(stop) then
+        tag = tag .. " · Start"
+    end
+    return tag, label
 end
 
 local function progressCount(stop)
@@ -1240,7 +1242,7 @@ currentCard:SetScript("OnEnter", function()
     if stop.kind ~= "visit" and (stop.kind ~= "level" or type(stop.questId) == "number") then
         GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
     end
-    GameTooltip:AddLine("Shift+Left click recalculates the guide with this step as the start.", 0.7, 0.7, 0.7, true)
+    GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
 end)
 currentCard:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -2645,6 +2647,35 @@ local function smallText(button)
     if font then font:SetFontObject("GameFontHighlightSmall") end
 end
 
+do
+    local child = routeScroll.child
+    local row = CreateFrame("Frame", nil, child)
+    row:SetHeight(26)
+    row:Hide()
+    local name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    name:SetPoint("LEFT", 12, 0)
+    name:SetJustifyH("LEFT")
+    local remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    remove:SetSize(64, 18)
+    remove:SetPoint("RIGHT", -4, 0)
+    remove:SetText("Remove")
+    smallText(remove)
+    name:SetPoint("RIGHT", remove, "LEFT", -6, 0)
+    remove:SetScript("OnClick", function()
+        if silent or not ns.SetGuideStart then return end
+        ns.SetGuideStart(nil)
+    end)
+    remove:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Remove start", 1, 0.82, 0)
+        GameTooltip:AddLine("The guide no longer starts at this step.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    remove:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    routePage.startRow = row
+    routePage.startName = name
+end
+
 local function takeLine(pool, used, parent, y, indent, text, fontObject)
     used = used + 1
     local line = pool[used]
@@ -3235,6 +3266,29 @@ function ns.RenderRoute(plan)
                 label = customLabel(stop),
             }, true)
         end
+    end
+
+    local startKey = type(ns.GuideStart) == "function" and ns.GuideStart() or nil
+    local startStop
+    if type(startKey) == "string" then
+        for _, stop in ipairs(plan and plan.steps or {}) do
+            if ns.StepKey and ns.StepKey(stop) == startKey then
+                startStop = stop
+                break
+            end
+        end
+    end
+    if startStop and routePage.startRow then
+        section("Start")
+        routePage.startRow:ClearAllPoints()
+        routePage.startRow:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
+        routePage.startRow:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+        local tag, label = stepCaption(startStop, false)
+        routePage.startName:SetText(tag .. ": " .. label)
+        routePage.startRow:Show()
+        y = y + 26
+    elseif routePage.startRow then
+        routePage.startRow:Hide()
     end
 
     if not any then

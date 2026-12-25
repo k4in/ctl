@@ -172,7 +172,7 @@ function ns.CharDB()
             autoTrack = false,
             levelCap = 1,
             navigating = false, guideShown = false,
-            utility = {}, custom = {}, customSeq = 1, guideEnd = nil,
+            utility = {}, custom = {}, customSeq = 1, guideEnd = nil, guideStart = nil,
         }
     end
     local db = ClearTheLogCharDB
@@ -196,6 +196,7 @@ function ns.CharDB()
     if type(db.custom) ~= "table" then db.custom = {} end
     if type(db.customSeq) ~= "number" or db.customSeq < 1 then db.customSeq = 1 end
     if type(db.guideEnd) ~= "string" or db.guideEnd == "" then db.guideEnd = nil end
+    if type(db.guideStart) ~= "string" or db.guideStart == "" then db.guideStart = nil end
     if type(db.handoff) ~= "table" then db.handoff = {} end
     if db.hideCompleted == nil then db.hideCompleted = true end
     if db.legacyMode == nil and not db.migrated and (db.mode == "ignore" or db.mode == "select") then
@@ -317,6 +318,10 @@ function ns.DropQuestLine(questId)
     end
     dropKeys(db.skipped)
     dropKeys(db.aside)
+    if type(db.guideStart) == "string" then
+        local id = tonumber(db.guideStart:match("^(%d+)\031"))
+        if id and ids[id] then db.guideStart = nil end
+    end
     if type(db.acceptOnly) == "table" then
         for id in pairs(ids) do db.acceptOnly[id] = nil end
     end
@@ -418,6 +423,7 @@ function ns.ResetGuide()
     db.utility = {}
     db.custom = {}
     db.guideEnd = nil
+    db.guideStart = nil
     -- The accept that put a quest in the route is still pending until the next
     -- refresh. Leaving it pending makes that refresh check the quest again.
     ns.fresh = nil
@@ -449,6 +455,7 @@ function ns.SetUtility(key, enabled, reason)
         utility[key] = nil
         clearVisitSkip(key)
         if db.guideEnd == key then db.guideEnd = nil end
+        if db.guideStart == "visit\031" .. key then db.guideStart = nil end
     end
     if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
 end
@@ -493,6 +500,35 @@ function ns.ToggleGuideEnd(key)
     else
         ns.SetGuideEnd(key)
     end
+end
+
+function ns.GuideStart()
+    if not ns.ready then return nil end
+    local db = ns.CharDB()
+    local key = db.guideStart
+    if type(key) ~= "string" or key == "" then
+        db.guideStart = nil
+        return nil
+    end
+    return key
+end
+
+function ns.SetGuideStart(key)
+    if not ns.ready then return end
+    local db = ns.CharDB()
+    if key == nil or key == false or key == "" then
+        db.guideStart = nil
+    elseif type(key) == "string" then
+        db.guideStart = key
+    else
+        return
+    end
+    if ns.RequestRefresh then ns.RequestRefresh("plan") end
+end
+
+function ns.ClearGuideStart()
+    if not ns.ready then return end
+    ns.CharDB().guideStart = nil
 end
 
 local function customText(text)
@@ -542,6 +578,7 @@ function ns.RemoveCustom(id, reason)
     clearVisitSkip("custom:" .. id)
     local db = ns.CharDB()
     if db.guideEnd == "custom:" .. id then db.guideEnd = nil end
+    if db.guideStart == "visit\031custom:" .. id then db.guideStart = nil end
     if ns.RequestRefresh then ns.RequestRefresh(reason or "manual") end
     return true
 end
@@ -824,7 +861,9 @@ function ns.SkipStep(index)
     local steps = plan and plan.steps
     local stop = steps and steps[index]
     if not stop or stop.skipped or not ns.StepKey then return end
-    ns.CharDB().skipped[ns.StepKey(stop)] = true
+    local key = ns.StepKey(stop)
+    ns.CharDB().skipped[key] = true
+    if ns.CharDB().guideStart == key then ns.CharDB().guideStart = nil end
     ns.routeFrom = nil
     ns.routeOrigin = nil
     ns.RequestRefresh("skip")
@@ -839,6 +878,7 @@ function ns.SetAside(index)
     local key = ns.StepKey(stop)
     db.aside[key] = true
     if type(db.skipped) == "table" then db.skipped[key] = nil end
+    if db.guideStart == key then db.guideStart = nil end
     ns.routeFrom = nil
     ns.routeOrigin = nil
     ns.RequestRefresh("aside")
@@ -915,6 +955,7 @@ function ns.RecalculateFromStep(index)
     if not stop then return end
     local key = ns.StepKey(stop)
     ns.CharDB().skipped[key] = nil
+    ns.CharDB().guideStart = key
     ns.routeOrigin = {
         key = key,
         areaId = stop.areaId,
@@ -1103,6 +1144,7 @@ function ns.DropFinishedSteps(plan, rows)
                     aside[key] = nil
                     asideDone = true
                 end
+                if db.guideStart == key then db.guideStart = nil end
             end
         else
             kept[#kept + 1] = stop
@@ -1371,8 +1413,9 @@ function ns.Refresh(reasons)
             }
         end
         local plan = ns.BuildPlan(rows, player)
-        if reasons.plan and type(origin) == "table" and origin.key and ns.PromoteStep then
-            ns.PromoteStep(plan.steps, origin.key)
+        local pin = type(ns.GuideStart) == "function" and ns.GuideStart() or nil
+        if type(pin) == "string" and ns.PromoteStep then
+            ns.PromoteStep(plan.steps, pin)
             -- A pin pulls one step forward. Fit again so that pull cannot fill the log.
             if ns.FitQuestLog then
                 plan.steps = ns.FitQuestLog(plan.steps)
@@ -1381,10 +1424,19 @@ function ns.Refresh(reasons)
         end
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end
+        if type(pin) == "string" then
+            local found = false
+            for _, stop in ipairs(plan.steps or {}) do
+                if ns.StepKey and ns.StepKey(stop) == pin then found = true break end
+            end
+            if not found and ns.ClearGuideStart then
+                ns.ClearGuideStart()
+                pin = nil
+            end
+        end
         ns.windowStart = ns.OpenIndex and ns.OpenIndex(plan.steps) or nil
         if ns.AdvanceObjectives then ns.AdvanceObjectives(plan, player) end
         if ns.ScheduleTour then
-            local pin = reasons.plan and type(origin) == "table" and origin.key or nil
             ns.ScheduleTour(plan, player, pin)
         end
         if ns.QuestView and ns.WithPendingQuests then
