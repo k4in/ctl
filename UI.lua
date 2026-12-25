@@ -1050,7 +1050,7 @@ local function currentDetails(stop)
     if not accepting and stop.note and stop.note ~= "" then meta[#meta + 1] = stop.note end
     if stop.dungeon then meta[#meta + 1] = DUNGEON_CODE .. "Dungeon Quest|r" end
     if stop.skipped then meta[#meta + 1] = "skipped" end
-    if stop.kind ~= "level" and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(shown) then
+    if stop.kind ~= "level" and not stop.dungeonInside and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(shown) then
         meta[#meta + 1] = "no map"
     end
     add(table.concat(meta, "   ·   "), 0.7, 0.7, 0.7)
@@ -1522,7 +1522,7 @@ local function fillSteps(steps)
             if stop.note and stop.note ~= "" then bits[#bits + 1] = stop.note end
             if stop.skipped then bits[#bits + 1] = "skipped" end
             if stop.parked and not stop.skipped then bits[#bits + 1] = "later" end
-            if stop.kind ~= "level" and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
+            if stop.kind ~= "level" and not stop.dungeonInside and ns.DBReady and ns.DBReady() and not ns.HasMapPoint(stop) then
                 bits[#bits + 1] = "no map"
             end
             row.sub:ClearAllPoints()

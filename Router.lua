@@ -51,6 +51,8 @@ local function mappedStops(steps, fromIndex)
         if index == fromIndex and ns.RouteStop then stop = ns.RouteStop(stop) end
         if ns.HasMapPoint(stop) then
             mapped[#mapped + 1] = { index = index, stop = stop }
+        elseif stop.dungeonInside then
+            break
         else
             skipped = skipped + 1
         end

@@ -334,6 +334,188 @@ function ns.ApplySkips(ordered)
     if type(ns.GuideEnd) == "function" then
         ns.PlaceGuideEnd(result, ns.GuideEnd())
     end
+    if ns.PlaceDungeonRuns then
+        result = ns.PlaceDungeonRuns(result)
+    end
+    return result
+end
+
+local function runVisit(stop)
+    return type(stop) == "table" and type(stop.visitKey) == "string" and stop.visitKey:sub(1, 4) == "run:"
+end
+
+local function readyStep(stop)
+    return type(stop) == "table" and not stop.skipped and not stop.parked and not stop.aside
+end
+
+-- A step belongs inside a dungeon when its point is in that dungeon, or when a
+-- dungeon quest step has no usable outdoor point.
+function ns.StepDungeon(stop)
+    if type(stop) ~= "table" or stop.kind == "visit" or stop.kind == "level" then return nil end
+    if type(ns.DungeonKey) == "function" then
+        local areaKey = ns.DungeonKey(stop.areaId)
+        if areaKey then return areaKey end
+    end
+    if type(stop.questId) ~= "number" or type(ns.QuestNumber) ~= "function" then return nil end
+    local zoneKey = type(ns.DungeonKey) == "function" and ns.DungeonKey(ns.QuestNumber(stop.questId, "zoneOrSort")) or nil
+    if not zoneKey then return nil end
+    if ns.HasMapPoint and ns.HasMapPoint(stop) then return nil end
+    return zoneKey
+end
+
+function ns.PlanHasDungeonRun(plan)
+    for _, stop in ipairs(plan and plan.steps or {}) do
+        if runVisit(stop) or (readyStep(stop) and ns.StepDungeon(stop)) then return true end
+    end
+    return false
+end
+
+local function playerDungeon()
+    if type(ns.PlayerLocation) ~= "function" or type(ns.DungeonKey) ~= "function" then return nil end
+    local location = ns.PlayerLocation()
+    if type(location) ~= "table" then return nil end
+    return ns.DungeonKey(location.areaId)
+end
+
+local function dungeonRunStop(dungeonId, player)
+    local name = type(ns.DungeonName) == "function" and ns.DungeonName(dungeonId) or nil
+    if type(name) ~= "string" or name == "" then name = "dungeon" end
+    local door = type(ns.DungeonDoor) == "function" and ns.DungeonDoor(dungeonId, player) or nil
+    return {
+        kind = "visit",
+        visitKey = "run:" .. tostring(dungeonId),
+        questName = "Dungeon",
+        text = "Go to " .. name,
+        areaId = door and door.areaId or 0,
+        x = door and door.x,
+        y = door and door.y,
+        dungeon = true,
+        dungeonRun = dungeonId,
+        icon = "event",
+    }
+end
+
+-- Ready inside steps of one dungeon stay together behind one entrance step.
+-- A later inside step waits when an outdoor turn-in or accept still comes first.
+function ns.PlaceDungeonRuns(steps)
+    if type(steps) ~= "table" then return steps end
+    local pool, skippedRun = {}, {}
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" then
+            if runVisit(stop) then
+                if stop.skipped or stop.parked then
+                    skippedRun[stop.dungeonRun] = true
+                    pool[#pool + 1] = stop
+                end
+            else
+                stop.dungeonInside = nil
+                pool[#pool + 1] = stop
+            end
+        end
+    end
+
+    local objectives, turnin, accept, level = {}, {}, {}, {}
+    for _, stop in ipairs(pool) do
+        local questId = stop.questId
+        if stop.kind == "objective" then
+            local list = objectives[questId]
+            if not list then
+                list = {}
+                objectives[questId] = list
+            end
+            list[#list + 1] = stop
+        elseif stop.kind == "accept" then
+            accept[questId] = stop
+        elseif stop.kind == "turnin" then
+            turnin[questId] = stop
+        elseif stop.kind == "level" then
+            ns.RememberLevelGate(level, stop)
+        end
+    end
+
+    local function predecessors(stop)
+        local list = {}
+        if stop.kind == "turnin" then
+            for _, obj in ipairs(objectives[stop.questId] or {}) do list[#list + 1] = obj end
+        end
+        if stop.kind == "accept" then
+            local gate = level[stop.questId]
+            if gate then list[#list + 1] = gate end
+        end
+        if stop.afterAccept then
+            local earlier = accept[stop.afterAccept]
+            if earlier then list[#list + 1] = earlier end
+        end
+        if stop.afterTurnin then
+            local prev = turnin[stop.afterTurnin]
+            if prev then
+                list[#list + 1] = prev
+            else
+                for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do list[#list + 1] = obj end
+            end
+        end
+        if stop.kind == "objective" or stop.kind == "turnin" then
+            local earlier = accept[stop.questId]
+            if earlier then list[#list + 1] = earlier end
+        end
+        return list
+    end
+
+    local function unlocked(stop, placed, block)
+        for _, earlier in ipairs(predecessors(stop)) do
+            if not placed[earlier] and not block[earlier] then return false end
+        end
+        return true
+    end
+
+    local player = type(ns.PlayerLocation) == "function" and ns.PlayerLocation() or nil
+    local insideNow = playerDungeon()
+    local taken, placed = {}, {}
+    local result = {}
+    local function emit(stop)
+        if not stop or taken[stop] then return end
+        taken[stop] = true
+        placed[stop] = true
+        result[#result + 1] = stop
+    end
+
+    for _, stop in ipairs(pool) do
+        if not taken[stop] then
+            local dungeonId = readyStep(stop) and ns.StepDungeon(stop) or nil
+            local blockSet = {}
+            if dungeonId and unlocked(stop, placed, blockSet) then
+                local block = {}
+                local added = true
+                while added do
+                    added = false
+                    for _, cand in ipairs(pool) do
+                        if not taken[cand] and not blockSet[cand] and readyStep(cand)
+                            and ns.StepDungeon(cand) == dungeonId and unlocked(cand, placed, blockSet) then
+                            block[#block + 1] = cand
+                            blockSet[cand] = true
+                            added = true
+                        end
+                    end
+                end
+                if #block > 0 then
+                    if insideNow ~= dungeonId and not skippedRun[dungeonId] then
+                        emit(dungeonRunStop(dungeonId, player))
+                    end
+                    for _, cand in ipairs(block) do
+                        cand.dungeonInside = dungeonId
+                        if not (ns.HasMapPoint and ns.HasMapPoint(cand)) then
+                            cand.areaId = dungeonId
+                        end
+                        emit(cand)
+                    end
+                else
+                    emit(stop)
+                end
+            else
+                emit(stop)
+            end
+        end
+    end
     return result
 end
 

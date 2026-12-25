@@ -1258,6 +1258,9 @@ local function needsRebuild(reasons, accepts, rows)
     if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
         return true
     end
+    if reasons.zone and ns.PlanHasDungeonRun and ns.PlanHasDungeonRun(ns.lastPlan) then
+        return true
+    end
     if reasons.level and ns.LevelUnlockNeedsRebuild then
         local newLevel = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
         return ns.LevelUnlockNeedsRebuild(ns.lastPlan, ns.previousPlayerLevel, newLevel)
@@ -1421,6 +1424,9 @@ function ns.Refresh(reasons)
                 plan.steps = ns.FitQuestLog(plan.steps)
                 if ns.NoteQuestLog then ns.NoteQuestLog(plan) end
             end
+        end
+        if ns.PlaceDungeonRuns then
+            plan.steps = ns.PlaceDungeonRuns(plan.steps)
         end
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end

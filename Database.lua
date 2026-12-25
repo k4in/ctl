@@ -29,6 +29,7 @@ end
 
 local dungeonAreas
 local dungeonNames
+local dungeonRoot
 local dungeonTable
 
 -- Battlegrounds, the tram, and city portals are in Questie's dungeon table. They are not entrances.
@@ -40,12 +41,14 @@ local SKIP_ENTRANCE = {
 local function loadDungeonAreas(private)
     dungeonAreas = {}
     dungeonNames = {}
+    dungeonRoot = {}
     dungeonTable = private and private.dungeons
     local dungeons = dungeonTable
     if type(dungeons) ~= "table" then return end
     for areaId, entry in pairs(dungeons) do
         if type(areaId) == "number" and areaId > 0 then
             dungeonAreas[areaId] = true
+            dungeonRoot[areaId] = areaId
             local name = type(entry) == "table" and entry[1] or nil
             if type(name) == "string" and name ~= "" then dungeonNames[areaId] = name end
         end
@@ -54,6 +57,7 @@ local function loadDungeonAreas(private)
             for _, alt in ipairs(entry[2]) do
                 if type(alt) == "number" and alt > 0 then
                     dungeonAreas[alt] = true
+                    dungeonRoot[alt] = areaId
                     if name then dungeonNames[alt] = name end
                 end
             end
@@ -211,6 +215,42 @@ function ns.DungeonName(areaId)
     local name = type(dungeonNames) == "table" and dungeonNames[areaId] or nil
     if type(name) == "string" and name ~= "" then return name end
     return nil
+end
+
+function ns.DungeonKey(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if ns.dbOpen == nil then ns.OpenDatabase() end
+    if type(dungeonRoot) ~= "table" then return nil end
+    local key = dungeonRoot[areaId]
+    if type(key) == "number" and key > 0 then return key end
+    return nil
+end
+
+function ns.DungeonDoor(dungeonId, player)
+    local key = ns.DungeonKey(dungeonId) or dungeonId
+    if type(key) ~= "number" or key <= 0 or type(ns.DungeonEntrances) ~= "function" then return nil end
+    local best, bestScore
+    for _, entry in ipairs(ns.DungeonEntrances()) do
+        if type(entry) == "table" and ns.DungeonKey(entry.dungeonId) == key then
+            for _, place in ipairs(entry.places or {}) do
+                if type(place) == "table" and type(place.areaId) == "number" then
+                    local score = 0
+                    if type(player) == "table" and player.areaId == place.areaId
+                        and type(player.x) == "number" and type(player.y) == "number"
+                        and type(place.x) == "number" and type(place.y) == "number" then
+                        local dx, dy = place.x - player.x, place.y - player.y
+                        score = dx * dx + dy * dy
+                    elseif type(player) == "table" and type(player.areaId) == "number" then
+                        score = 100000
+                    end
+                    if not best or score < bestScore then
+                        best, bestScore = place, score
+                    end
+                end
+            end
+        end
+    end
+    return best
 end
 
 -- 0 means the quest does not ask for a group.
