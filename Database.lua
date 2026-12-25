@@ -512,9 +512,7 @@ function ns.LevelUnlockNeedsRebuild(plan, oldLevel, newLevel)
             end
         end
         if type(stop) == "table" and stop.kind == "objective" and type(stop.questId) == "number" then
-            local fight = ns.QuestFightLevel and ns.QuestFightLevel(stop.questId)
-            local cap = ns.LevelCap and ns.LevelCap() or 1
-            if type(fight) == "number" and fight - oldLevel > cap and fight - newLevel <= cap then
+            if ns.ObjectiveOverCap and ns.ObjectiveOverCap(stop, oldLevel) and not ns.ObjectiveOverCap(stop, newLevel) then
                 return true
             end
         end
@@ -602,14 +600,65 @@ function ns.LevelCap()
     return cap
 end
 
-function ns.ObjectiveOverCap(stop)
+local function remainingNeed(stop)
+    local need = stop and stop.numRequired
+    if type(need) ~= "number" or need < 1 then return 1 end
+    local got = type(stop.numFulfilled) == "number" and stop.numFulfilled or 0
+    local left = need - got
+    if left < 1 then return 1 end
+    return left
+end
+
+-- Talk steps have no fight. A high-level NPC that only needs a conversation
+-- stays in the route.
+function ns.TalkObjective(stop)
+    return type(stop) == "table" and stop.kind == "objective" and stop.icon == "talk"
+end
+
+function ns.SpawnWithinCap(point, player, cap)
+    if type(point) ~= "table" then return false end
+    if type(point.level) ~= "number" or point.level <= 0 then return true end
+    if type(player) ~= "number" or player <= 0 then return true end
+    if type(cap) ~= "number" then cap = ns.LevelCap() end
+    return point.level - player <= cap
+end
+
+-- Combat sources decide the cap. One easy outlier is not enough when most
+-- spawns are too high. Talk steps never count as a fight.
+function ns.ObjectiveOverCap(stop, player)
     if type(stop) ~= "table" or stop.kind ~= "objective" or type(stop.questId) ~= "number" then
         return false
     end
-    local fight = ns.QuestFightLevel(stop.questId)
-    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
-    if type(fight) ~= "number" or type(player) ~= "number" or player <= 0 then return false end
-    return fight - player > ns.LevelCap()
+    if ns.TalkObjective(stop) then return false end
+    if player == nil then
+        player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    end
+    if type(player) ~= "number" or player <= 0 then return false end
+    local cap = ns.LevelCap()
+    local combat, usable, open = 0, 0, 0
+    if type(stop.spawns) == "table" then
+        for _, point in ipairs(stop.spawns) do
+            if type(point) == "table" then
+                if type(point.level) == "number" and point.level > 0 then
+                    combat = combat + 1
+                    if ns.SpawnWithinCap(point, player, cap) then usable = usable + 1 end
+                else
+                    open = open + 1
+                end
+            end
+        end
+    end
+    if open > 0 then return false end
+    if combat == 0 then
+        local fight = ns.QuestNumber(stop.questId, "questLevel")
+        if type(fight) ~= "number" or fight <= 0 then return false end
+        return fight - player > cap
+    end
+    if usable == 0 then return true end
+    local need = remainingNeed(stop)
+    if usable < need and usable < combat then return true end
+    if need <= 1 and usable == 1 and combat > 1 then return true end
+    return false
 end
 
 local COPY_BUDGET = 80
@@ -992,7 +1041,21 @@ end
 local CAMP_GAP = 6
 local CAMP_MEAN = 6
 
-local function spawnPoints(db, ids, idLimit, pointLimit)
+local function sourceLevel(db, id)
+    if type(id) ~= "number" or id <= 0 or type(db) ~= "table" then return nil end
+    local level
+    if type(db.maxLevel) == "function" then
+        local ok, value = pcall(db.maxLevel, id)
+        if ok and type(value) == "number" and value > 0 then level = value end
+    end
+    if not level and type(db.minLevel) == "function" then
+        local ok, value = pcall(db.minLevel, id)
+        if ok and type(value) == "number" and value > 0 then level = value end
+    end
+    return level
+end
+
+local function spawnPoints(db, ids, idLimit, pointLimit, combat)
     local points = {}
     if type(ids) ~= "table" then return points end
     local seen = 0
@@ -1003,6 +1066,7 @@ local function spawnPoints(db, ids, idLimit, pointLimit)
             local spawns = entitySpawns(db, id)
             if type(spawns) == "table" then
                 local name = entityName(db, id)
+                local level = combat and sourceLevel(db, id) or nil
                 local zones = {}
                 for areaId in pairs(spawns) do
                     if type(areaId) == "number" then zones[#zones + 1] = areaId end
@@ -1019,6 +1083,8 @@ local function spawnPoints(db, ids, idLimit, pointLimit)
                                     x = coord[1],
                                     y = coord[2],
                                     name = name,
+                                    npcId = combat and id or nil,
+                                    level = level,
                                 }
                                 if pointLimit and #points >= pointLimit then return points end
                             end
@@ -1139,7 +1205,7 @@ local function withPlaces(places, player, preferArea)
 end
 
 local function campedPoint(db, ids, player, preferArea)
-    local points = spawnPoints(db, ids, 64, 500)
+    local points = spawnPoints(db, ids, 64, 500, type(db) == "table" and type(db.maxLevel) == "function")
     if points[1] == nil then return nil end
     local place = withPlaces(ns.CampPlaces(points, player, preferArea), player, preferArea)
     if place then place.spawns = points end
@@ -1239,9 +1305,9 @@ local function itemPoint(itemId, player, preferArea)
     if type(itemId) ~= "number" or itemId == 0 then return nil end
     local places = {}
     local spawns = {}
-    local function add(db, ids)
+    local function add(db, ids, combat)
         if not ids then return end
-        local points = spawnPoints(db, ids, 64, 500)
+        local points = spawnPoints(db, ids, 64, 500, combat)
         for _, point in ipairs(points) do spawns[#spawns + 1] = point end
         local camps = ns.CampPlaces(points, player, preferArea)
         if camps then
@@ -1250,10 +1316,10 @@ local function itemPoint(itemId, player, preferArea)
     end
     local objects = idList("objectDrops", itemId)
     local npcs = idList("npcDrops", itemId)
-    add(ObjectDB, objects)
-    add(NpcDB, npcs)
+    add(ObjectDB, objects, false)
+    add(NpcDB, npcs, true)
     if not objects and not npcs then
-        add(NpcDB, vendorsForPlayer(idList("vendors", itemId)))
+        add(NpcDB, vendorsForPlayer(idList("vendors", itemId)), false)
     end
     local active = withPlaces(places, player, preferArea)
     if active and spawns[1] then active.spawns = spawns end

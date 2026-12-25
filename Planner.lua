@@ -696,14 +696,33 @@ local function copyPoint(point)
     }
 end
 
+-- The route uses spawn points the player can fight. Over-cap leftovers stay
+-- available when every remaining objective is already too hard.
+function ns.RouteSpawns(stop)
+    if type(stop) ~= "table" or type(stop.spawns) ~= "table" then return nil end
+    if ns.TalkObjective and ns.TalkObjective(stop) then return stop.spawns end
+    if ns.ObjectiveOverCap and ns.ObjectiveOverCap(stop) then return stop.spawns end
+    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    local cap = ns.LevelCap and ns.LevelCap() or 1
+    local kept = {}
+    for _, point in ipairs(stop.spawns) do
+        if not ns.SpawnWithinCap or ns.SpawnWithinCap(point, player, cap) then
+            kept[#kept + 1] = point
+        end
+    end
+    if kept[1] == nil then return stop.spawns end
+    return kept
+end
+
 -- The next pin is the nearest spawn that is free. If every spawn is cooling,
 -- the one whose timer ends first stays the target.
 function ns.NextSpawn(stop, player, now)
-    if type(stop) ~= "table" or type(stop.spawns) ~= "table" or stop.spawns[1] == nil then return nil end
+    local spawns = ns.RouteSpawns(stop)
+    if type(spawns) ~= "table" or spawns[1] == nil then return nil end
     now = now or clock()
     coolMap(stop)
     local best, bestScore, cooling, coolingAt
-    for _, point in ipairs(stop.spawns) do
+    for _, point in ipairs(spawns) do
         if spawnFree(stop, point, now) then
             local score = spawnDistance(player, point)
             if not bestScore or score < bestScore then
@@ -732,7 +751,8 @@ end
 -- still needs, used for the pin, the exit, and the walking time.
 function ns.HiddenTour(stop, from, now)
     if type(stop) ~= "table" or stop.kind ~= "objective" then return false end
-    if type(stop.spawns) ~= "table" or stop.spawns[1] == nil then return false end
+    local spawns = ns.RouteSpawns(stop)
+    if type(spawns) ~= "table" or spawns[1] == nil then return false end
     now = now or clock()
     coolMap(stop)
     local need = remainingNeed(stop)
@@ -740,10 +760,10 @@ function ns.HiddenTour(stop, from, now)
     local cursor = from
     local used = {}
     local guard = 0
-    while #hidden < need and guard < (need * 3) + #stop.spawns + 4 do
+    while #hidden < need and guard < (need * 3) + #spawns + 4 do
         guard = guard + 1
         local best, bestScore
-        for index, point in ipairs(stop.spawns) do
+        for index, point in ipairs(spawns) do
             if not used[index] and spawnFree(stop, point, now) then
                 local score = spawnDistance(cursor, point)
                 if not bestScore or score < bestScore then
@@ -753,7 +773,7 @@ function ns.HiddenTour(stop, from, now)
         end
         if not best then
             local soonest, soonestAt
-            for index, point in ipairs(stop.spawns) do
+            for index, point in ipairs(spawns) do
                 local key = ns.SpawnKey(point)
                 local untilTime = key and stop.spawnCool[key]
                 if type(untilTime) == "number" and untilTime > now then
@@ -772,7 +792,7 @@ function ns.HiddenTour(stop, from, now)
             used = {}
         else
             used[best] = true
-            local point = copyPoint(stop.spawns[best])
+            local point = copyPoint(spawns[best])
             hidden[#hidden + 1] = point
             cursor = point
         end
@@ -883,7 +903,8 @@ function ns.SpawnWaitLeft(plan, now)
     coolMap(current)
     if spawnFree(current, current, now) then return nil end
     local soonest
-    for _, point in ipairs(current.spawns) do
+    local spawns = ns.RouteSpawns(current) or current.spawns
+    for _, point in ipairs(spawns) do
         local key = ns.SpawnKey(point)
         local untilTime = key and current.spawnCool[key]
         if type(untilTime) == "number" and untilTime > now then
