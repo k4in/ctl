@@ -2006,6 +2006,97 @@ local function holdSharedCamps(geo, blockers)
     end
 end
 
+-- A wide farm can finish away from a fixed objective that sits on one of its
+-- spawns. Pull that farm onto the fixed point so both happen in one visit.
+-- Camp means stay out of this: the southern raptor camp sits several points
+-- off Stolen Silver, while a Scytheclaw stands on the silver itself.
+local COVER_GAP2 = 9
+local COVER_FAR2 = 36
+
+local function farmSpawns(stop)
+    if type(stop) ~= "table" then return nil end
+    if ns.RouteSpawns then
+        local kept = ns.RouteSpawns(stop)
+        if type(kept) == "table" and kept[1] ~= nil then return kept end
+    end
+    if type(stop.spawns) == "table" and stop.spawns[1] ~= nil then return stop.spawns end
+    return nil
+end
+
+local function spawnGap2(point, stop)
+    if type(point) ~= "table" or type(stop) ~= "table" then return nil end
+    if point.areaId ~= stop.areaId or type(point.x) ~= "number" or type(point.y) ~= "number" then return nil end
+    if type(stop.x) ~= "number" or type(stop.y) ~= "number" then return nil end
+    local dx, dy = point.x - stop.x, point.y - stop.y
+    return dx * dx + dy * dy
+end
+
+local function coversPoint(farm, other)
+    local spawns = farmSpawns(farm)
+    if not spawns or not hasPoint(other) then return false end
+    local near, far = false, false
+    for _, point in ipairs(spawns) do
+        local gap = spawnGap2(point, other)
+        if gap then
+            if gap <= COVER_GAP2 then near = true end
+            if gap > COVER_FAR2 then far = true end
+        end
+        if near and far then return true end
+    end
+    return false
+end
+
+local function fixedObjective(stop)
+    local spawns = farmSpawns(stop)
+    return not spawns or #spawns <= 1
+end
+
+local function bundleCoveredFarms(pool, pinKey)
+    if type(pool) ~= "table" then return end
+    local objectives = {}
+    for _, stop in ipairs(pool) do
+        if type(stop) == "table" and stop.kind == "objective" and hasPoint(stop)
+            and not stop.skipped and not stop.parked and not stop.aside
+            and not (ns.StepDungeon and ns.StepDungeon(stop)) then
+            objectives[#objectives + 1] = stop
+        end
+    end
+    for _, farm in ipairs(objectives) do
+        local pinned = type(pinKey) == "string" and ns.StepKey and ns.StepKey(farm) == pinKey
+        local spawns = farmSpawns(farm)
+        if not pinned and spawns and #spawns >= 2 then
+            local partners = {}
+            for _, other in ipairs(objectives) do
+                if other ~= farm and fixedObjective(other) and coversPoint(farm, other) then
+                    partners[#partners + 1] = other
+                end
+            end
+            local clustered = #partners >= 1
+            for left = 1, #partners do
+                for right = left + 1, #partners do
+                    local gap = spawnGap2(partners[left], partners[right])
+                    if not gap or gap > COVER_GAP2 then clustered = false end
+                end
+            end
+            if clustered then
+                local anchor = partners[1]
+                for index = 2, #partners do
+                    local left = farmSpawns(anchor)
+                    local right = farmSpawns(partners[index])
+                    local leftCount = left and #left or 0
+                    local rightCount = right and #right or 0
+                    if rightCount < leftCount then anchor = partners[index] end
+                end
+                farm.areaId = anchor.areaId
+                farm.x = anchor.x
+                farm.y = anchor.y
+                -- One remaining place keeps ChoosePlaces from moving the farm off the partner.
+                farm.places = nil
+            end
+        end
+    end
+end
+
 -- Shortest travel order that still turns a quest in after its objectives and
 -- accepts a follow-up before that follow-up's own steps. Steps without a point
 -- stay attached to their quest and do not pull the tour.
@@ -2043,6 +2134,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     for _, stop in ipairs(stops or {}) do
         if type(stop) == "table" then pool[#pool + 1] = stop end
     end
+    bundleCoveredFarms(pool, pinKey)
 
     local objectives, turnin, accept, level = {}, {}, {}, {}
     for _, stop in ipairs(pool) do
