@@ -638,6 +638,11 @@ function ns.QuestFightLevel(questId)
             end
         end
     end
+    -- A finished collect item can have no drop of its own. The source items still name the mobs.
+    local sources = ns.QuestCall(questId, "requiredSourceItems")
+    if type(sources) == "table" then
+        for _, itemId in ipairs(sources) do raiseItem(itemId) end
+    end
     if best <= 0 then
         fightCache[questId] = false
         return nil
@@ -1384,6 +1389,31 @@ local function itemPoint(itemId, player, preferArea)
     return active
 end
 
+-- The quest item is sometimes assembled from other drops. Those drops are the farm spot.
+local function sourceItemPoint(questId, player, preferArea)
+    local ids = ns.QuestList(questId, "requiredSourceItems")
+    if ids[1] == nil then return nil end
+    local places, spawns = {}, {}
+    local function add(db, dropIds, combat)
+        if not dropIds then return end
+        local points = spawnPoints(db, dropIds, 64, 500, combat)
+        for _, point in ipairs(points) do spawns[#spawns + 1] = point end
+        local camps = ns.CampPlaces(points, player, preferArea)
+        if camps then
+            for _, place in ipairs(camps) do places[#places + 1] = place end
+        end
+    end
+    for _, itemId in ipairs(ids) do
+        if type(itemId) == "number" and itemId > 0 then
+            add(ObjectDB, idList("objectDrops", itemId), false)
+            add(NpcDB, idList("npcDrops", itemId), true)
+        end
+    end
+    local active = withPlaces(places, player, preferArea)
+    if active and spawns[1] then active.spawns = spawns end
+    return active
+end
+
 local function norm(text)
     if type(text) ~= "string" then return "" end
     text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h", ""):gsub("|h", "")
@@ -1815,6 +1845,7 @@ function ns.CollectStops(questId, spec)
                 if type(entry) == "table" then
                     local name = entityName(ItemDB, entry[1])
                     local point = itemPoint(entry[1], player, prefer)
+                    if not point then point = sourceItemPoint(questId, player, prefer) end
                     local text = objectiveText(entry, 2, name or "Item")
                     pushObjective(text, point, name, itemIcon(entry[3], entry[1]), entry[1])
                 end

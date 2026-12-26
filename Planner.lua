@@ -1877,6 +1877,135 @@ function ns.TourOrder(count, cost, ready, first, options)
     return best or order or {}
 end
 
+-- Same farm: shared mobs, or camp points close enough to be one stop.
+-- A gap of 3 keeps a nearby but separate camp, such as the tool buckets
+-- beside Boulderlode Mine, from joining the mine.
+local SHARE_GAP2 = 9
+
+local function campIds(stop)
+    local ids = {}
+    if type(stop) ~= "table" or type(stop.spawns) ~= "table" then return ids end
+    for _, point in ipairs(stop.spawns) do
+        if type(point) == "table" and type(point.npcId) == "number" and point.npcId > 0 then
+            ids[point.npcId] = true
+        end
+    end
+    return ids
+end
+
+local function campPoints(stop)
+    if type(stop) ~= "table" then return nil end
+    if type(stop.places) == "table" and stop.places[1] ~= nil then return stop.places end
+    if hasPoint(stop) then return { stop } end
+    return nil
+end
+
+local function sharesCamp(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then return false end
+    if left.kind ~= "objective" or right.kind ~= "objective" then return false end
+    local ids = campIds(left)
+    if type(right.spawns) == "table" then
+        for _, point in ipairs(right.spawns) do
+            if type(point) == "table" and type(point.npcId) == "number" and ids[point.npcId] then
+                return true
+            end
+        end
+    end
+    local leftPlaces, rightPlaces = campPoints(left), campPoints(right)
+    if not leftPlaces or not rightPlaces then return false end
+    for _, a in ipairs(leftPlaces) do
+        if type(a) == "table" and type(a.areaId) == "number" and type(a.x) == "number" and type(a.y) == "number" then
+            for _, b in ipairs(rightPlaces) do
+                if type(b) == "table" and a.areaId == b.areaId and type(b.x) == "number" and type(b.y) == "number" then
+                    local dx, dy = a.x - b.x, a.y - b.y
+                    if dx * dx + dy * dy <= SHARE_GAP2 then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- A camp that a later quest still needs is one visit. The earlier objective
+-- waits for the same unlock, so the route does not farm the spot twice.
+local function holdSharedCamps(geo, blockers)
+    local count = #geo
+    if count < 2 then return end
+    local parent = {}
+    for index = 1, count do parent[index] = index end
+    local function find(index)
+        while parent[index] ~= index do
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        end
+        return index
+    end
+    for left = 1, count do
+        if geo[left].kind == "objective" then
+            for right = left + 1, count do
+                if sharesCamp(geo[left], geo[right]) then
+                    local a, b = find(left), find(right)
+                    if a ~= b then parent[b] = a end
+                end
+            end
+        end
+    end
+    local groups = {}
+    for index = 1, count do
+        if geo[index].kind == "objective" then
+            local root = find(index)
+            local group = groups[root]
+            if not group then
+                group = {}
+                groups[root] = group
+            end
+            group[#group + 1] = index
+        end
+    end
+    -- Keep the unlock graph from before the hold. A later quest in the same
+    -- chain already waits for this objective's turn-in, and that wait must
+    -- stay one-way.
+    local original = {}
+    for index = 1, count do
+        original[index] = {}
+        for _, other in ipairs(blockers[index]) do
+            original[index][#original[index] + 1] = other
+        end
+    end
+    local function waitsFor(node, target, seen)
+        if node == target then return true end
+        if seen[node] then return false end
+        seen[node] = true
+        for _, pred in ipairs(original[node] or {}) do
+            if waitsFor(pred, target, seen) then return true end
+        end
+        return false
+    end
+    for _, group in pairs(groups) do
+        if #group >= 2 then
+            local extra, seen = {}, {}
+            for _, index in ipairs(group) do
+                for _, other in ipairs(original[index]) do
+                    if not seen[other] then
+                        seen[other] = true
+                        extra[#extra + 1] = other
+                    end
+                end
+            end
+            for _, index in ipairs(group) do
+                local have = {}
+                for _, other in ipairs(blockers[index]) do have[other] = true end
+                for _, other in ipairs(extra) do
+                    if other ~= index and not have[other] and not waitsFor(other, index, {}) then
+                        blockers[index][#blockers[index] + 1] = other
+                        have[other] = true
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- Shortest travel order that still turns a quest in after its objectives and
 -- accepts a follow-up before that follow-up's own steps. Steps without a point
 -- stay attached to their quest and do not pull the tour.
@@ -1962,6 +2091,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
             end
         end
     end
+    holdSharedCamps(geo, blockers)
 
     local function ready(index, seen)
         for _, other in ipairs(blockers[index]) do
