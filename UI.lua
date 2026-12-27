@@ -1629,7 +1629,7 @@ function ns.ToggleGuide()
     if guide:IsShown() then guide:Hide() else guide:Show() end
 end
 
-local quests = chrome("ClearTheLogQuests", 500, 540, "posQuests", 0, -10, nil, {
+local quests = chrome("ClearTheLogQuests", 560, 560, "posQuests", 0, -10, nil, {
     minW = 460, minH = 360, sizeKey = "sizeQuests",
 })
 quests.title:SetText("Plan Route")
@@ -2024,7 +2024,7 @@ local TAB_SHORT = {
 }
 
 layoutTabs = function()
-    local width = quests:GetWidth() or 500
+    local width = quests:GetWidth() or 560
     local compact = width < 520
     local x = 24
     for _, button in ipairs(planTabButtons) do

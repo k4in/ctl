@@ -182,8 +182,13 @@ end
 
 local function noteLevel(bucket, level)
     level = level or 0
-    if level > 0 and (bucket.minLevel == 0 or level < bucket.minLevel) then
-        bucket.minLevel = level
+    if level > 0 then
+        if bucket.minLevel == 0 or level < bucket.minLevel then
+            bucket.minLevel = level
+        end
+        if not bucket.maxLevel or level > bucket.maxLevel then
+            bucket.maxLevel = level
+        end
     end
 end
 
@@ -239,6 +244,15 @@ function ns.CatalogPlacement(zoneOrSort, dungeon)
     return { rank = 1, name = name, group = group, zoneId = groupId }
 end
 
+function ns.CatalogPlayerPlace()
+    if type(ns.PlayerLocation) ~= "function" then return nil end
+    local location = ns.PlayerLocation()
+    local areaId = type(location) == "table" and location.areaId or nil
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    local dungeon = type(ns.IsDungeonArea) == "function" and ns.IsDungeonArea(areaId)
+    return ns.CatalogPlacement(areaId, dungeon and true or false)
+end
+
 function ns.CatalogGroups(rows)
     local buckets, order = {}, {}
     for _, row in ipairs(rows or {}) do
@@ -249,6 +263,7 @@ function ns.CatalogGroups(rows)
                 name = key,
                 rank = row.rank or 4,
                 minLevel = 0,
+                maxLevel = 0,
                 rows = {},
                 groups = {},
                 groupOrder = {},
@@ -264,7 +279,7 @@ function ns.CatalogGroups(rows)
         else
             local sub = bucket.groups[subName]
             if not sub then
-                sub = { name = subName, minLevel = 0, rows = {} }
+                sub = { name = subName, minLevel = 0, maxLevel = 0, rows = {} }
                 bucket.groups[subName] = sub
                 bucket.groupOrder[#bucket.groupOrder + 1] = sub
             end
@@ -283,6 +298,36 @@ function ns.CatalogGroups(rows)
         table.sort(bucket.groupOrder, byGroupLevel)
         for _, sub in ipairs(bucket.groupOrder) do
             table.sort(sub.rows, byQuest)
+        end
+    end
+    local place = ns.CatalogPlayerPlace and ns.CatalogPlayerPlace() or nil
+    if type(place) == "table" and type(place.name) == "string" then
+        local current
+        for index, bucket in ipairs(order) do
+            if bucket.name == place.name then
+                current = index
+                break
+            end
+        end
+        if current and current > 1 then
+            local bucket = table.remove(order, current)
+            table.insert(order, 1, bucket)
+        end
+        if current and type(place.group) == "string" and place.group ~= "" then
+            local bucket = order[1]
+            if bucket and bucket.name == place.name then
+                local subIndex
+                for index, sub in ipairs(bucket.groupOrder) do
+                    if sub.name == place.group then
+                        subIndex = index
+                        break
+                    end
+                end
+                if subIndex and subIndex > 1 then
+                    local sub = table.remove(bucket.groupOrder, subIndex)
+                    table.insert(bucket.groupOrder, 1, sub)
+                end
+            end
         end
     end
     return order
@@ -372,6 +417,34 @@ end
 function ns.IsPicked(rootId)
     local picked = ns.CharDB().picked
     return type(picked) == "table" and picked[rootId] == true
+end
+
+local function catalogAnchor(row)
+    local anchor = row.rootId
+    if not row.logged then return anchor end
+    local live = ns.liveQuestIds or {}
+    for _, id in ipairs(row.ids or {}) do
+        if live[id] and not (type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)) then
+            return id
+        end
+    end
+    local handoff = ns.CharDB().handoff
+    if type(handoff) == "table" then
+        for _, id in ipairs(row.ids or {}) do
+            if handoff[id] ~= nil then return id end
+        end
+    end
+    return anchor
+end
+
+function ns.CatalogRowIncluded(row)
+    if type(row) ~= "table" or row.finished then return false end
+    if row.logged then
+        local anchor = catalogAnchor(row)
+        if type(ns.IsIncluded) == "function" and not ns.IsIncluded(anchor) then return false end
+        return true
+    end
+    return ns.IsPicked(row.rootId)
 end
 
 local function chainIdsOf(rootId)
@@ -901,7 +974,9 @@ function ns.CatalogRows()
     for _, record in ipairs(records) do
         if record.rootId == record.id or record.rootId == nil then
             local row = ns.CatalogChainRow(record, live, known, query, playerArea, hide)
-            if row then rows[#rows + 1] = row end
+            if row and (not ns.catalogInGuide or ns.CatalogRowIncluded(row)) then
+                rows[#rows + 1] = row
+            end
         end
     end
     return ns.CatalogGroups(rows)
