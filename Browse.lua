@@ -191,6 +191,8 @@ local function showQuestHover(owner, questId, title, extra, chainText)
     buildingTip = false
 end
 
+showQuestHover = ns.Guarded(showQuestHover, function() buildingTip = false end)
+
 local function missingLines(questId, ids)
     local lines = {}
     if type(ns.OutsideMissing) ~= "function" then return lines end
@@ -346,7 +348,50 @@ local function questState(quest, blocked)
     return nil
 end
 
-local headers, rows, chainRows, actionRows = {}, {}, {}, {}
+-- A search opens every chain, which is thousands of lines. Only the lines in view
+-- get a widget. A widget stays with its line until that line scrolls out.
+local VIEW_MARGIN = 200
+local lines = {}
+local pools = {}
+
+local function release(line)
+    local widget = line.widget
+    if not widget then return end
+    line.widget = nil
+    widget:Hide()
+    local free = pools[line.make]
+    if not free then
+        free = {}
+        pools[line.make] = free
+    end
+    free[#free + 1] = widget
+end
+
+local function putLine(line, widget)
+    line.widget = widget
+    widget:ClearAllPoints()
+    widget:SetPoint("TOPLEFT", child, "TOPLEFT", line.indent, -line.y)
+    widget:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -line.y)
+    widget:Show()
+    line.fill(widget)
+end
+
+local function showLines()
+    local top = scroll:GetVerticalScroll() or 0
+    local bottom = top + math.max(scroll:GetHeight() or 0, 1) + VIEW_MARGIN
+    top = top - VIEW_MARGIN
+    for _, line in ipairs(lines) do
+        if line.widget and (line.y > bottom or line.y + line.height < top) then release(line) end
+    end
+    for _, line in ipairs(lines) do
+        if line.y > bottom then break end
+        if not line.widget and line.y + line.height >= top then
+            local free = pools[line.make]
+            local widget = free and table.remove(free) or line.make()
+            putLine(line, widget)
+        end
+    end
+end
 
 local function zoneHeader()
     local row = CreateFrame("Button", nil, child)
@@ -663,10 +708,14 @@ local function chainText(member, finished)
     return member.index .. ".  " .. prefix .. tone .. (member.name or "Quest") .. "|r"
 end
 
+scroll:HookScript("OnVerticalScroll", showLines)
+scroll:HookScript("OnSizeChanged", showLines)
+
 local function paint()
     local groups = ns.CatalogRows and ns.CatalogRows() or nil
     local indexing = not ns.catalogReady
-    local y, usedHeaders, usedRows, usedChain, usedActions = 0, 0, 0, 0, 0
+    local y, usedRows = 0, 0
+    local nextLines = {}
     local shown, picked = 0, 0
     local place = ns.CatalogPlayerPlace and ns.CatalogPlayerPlace() or nil
     if indexing or type(groups) ~= "table" or #groups == 0 then
@@ -694,265 +743,237 @@ local function paint()
 
     local searching = query:match("%S") ~= nil
 
-    local function takeHeader()
-        usedHeaders = usedHeaders + 1
-        local header = headers[usedHeaders]
-        if not header then
-            header = zoneHeader()
-            headers[usedHeaders] = header
-        end
-        return header
+    -- `key` names the line, so a repaint gives it the widget it already had.
+    local function addLine(make, key, indent, height, fill)
+        nextLines[#nextLines + 1] = {
+            make = make, key = key, indent = indent, y = y, height = height, fill = fill,
+        }
+        y = y + height
     end
 
     local function drawQuest(quest, indent, zoneLabel)
         shown = shown + 1
         usedRows = usedRows + 1
-        local row = rows[usedRows]
-        if not row then
-            row = questRow()
-            rows[usedRows] = row
-        end
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", child, "TOPLEFT", indent, -y)
-        row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        row:Show()
+        local shaded = usedRows % 2 == 0
         local hasChain = (quest.total or 1) > 1
         local chainOpen = hasChain and (searching or openChains[quest.rootId] == true)
         local included = headerIncluded(quest)
         if included then picked = picked + 1 end
-        local blocked = memberBlocked(quest, quest.openId, quest.openIndex or 1)
-        row.rootId = quest.rootId
-        row.openId = quest.openId
-        row.ids = quest.ids
-        row.blocked = blocked
-        row.locked = quest.logged and true or false
-        row.finished = quest.finished and true or false
-        row.included = included
-        row.hasChain = hasChain
-        row.openIndex = quest.openIndex
-        row.total = quest.total
-        row.tipName = quest.name
-        row.logged = quest.logged and true or false
-        row.chainText = hasChain and string.format("Chain %d/%d", quest.openIndex or 1, quest.total or 1) or nil
-        if quest.branched and row.chainText then row.chainText = row.chainText .. " · Branch" end
-        row.shade:SetShown(usedRows % 2 == 0)
-        row.hover:Hide()
-        row.mark:SetShown(included and not row.finished)
-        row:SetAlpha(row.finished and 0.85 or 1)
+        local function fillRow(row)
+            local blocked = memberBlocked(quest, quest.openId, quest.openIndex or 1)
+            row.rootId = quest.rootId
+            row.openId = quest.openId
+            row.ids = quest.ids
+            row.blocked = blocked
+            row.locked = quest.logged and true or false
+            row.finished = quest.finished and true or false
+            row.included = included
+            row.hasChain = hasChain
+            row.openIndex = quest.openIndex
+            row.total = quest.total
+            row.tipName = quest.name
+            row.logged = quest.logged and true or false
+            row.chainText = hasChain and string.format("Chain %d/%d", quest.openIndex or 1, quest.total or 1) or nil
+            if quest.branched and row.chainText then row.chainText = row.chainText .. " · Branch" end
+            row.shade:SetShown(shaded)
+            row.hover:Hide()
+            row.mark:SetShown(included and not row.finished)
+            row:SetAlpha(row.finished and 0.85 or 1)
 
-        row.expand:SetShown(hasChain)
-        paintExpand(row.expand, chainOpen)
-        row.chainLabel:ClearAllPoints()
-        row.state:ClearAllPoints()
-        row.acceptOnly:ClearAllPoints()
-        row.acceptLabel:ClearAllPoints()
-        row.name:ClearAllPoints()
-        row.hit:ClearAllPoints()
-        row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-        row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-        row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
+            row.expand:SetShown(hasChain)
+            paintExpand(row.expand, chainOpen)
+            row.chainLabel:ClearAllPoints()
+            row.state:ClearAllPoints()
+            row.acceptOnly:ClearAllPoints()
+            row.acceptLabel:ClearAllPoints()
+            row.name:ClearAllPoints()
+            row.hit:ClearAllPoints()
+            row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+            row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
+            row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
 
-        local stateText, sr, sg, sb = questState(quest, blocked)
-        if stateText then
-            row.state:SetText(stateText)
-            row.state:SetTextColor(sr, sg, sb)
-            row.state:Show()
-        else
-            row.state:SetText("")
-            row.state:Hide()
-        end
-
-        if hasChain then
-            local chainLabel = string.format("%d/%d", quest.openIndex or 1, quest.total or 1)
-            if quest.branched then chainLabel = chainLabel .. " · Branch" end
-            row.chainLabel:SetText(chainLabel)
-            row.chainLabel:Show()
-            row.chainLabel:SetTextColor(included and 1 or 0.45, included and 0.82 or 0.45, included and 0 or 0.45)
-            row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
+            local stateText, sr, sg, sb = questState(quest, blocked)
             if stateText then
-                row.state:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
-                row.name:SetPoint("RIGHT", row.state, "LEFT", -6, 0)
-                row.hit:SetPoint("RIGHT", row.state, "LEFT", -4, 0)
+                row.state:SetText(stateText)
+                row.state:SetTextColor(sr, sg, sb)
+                row.state:Show()
             else
-                row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
-                row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+                row.state:SetText("")
+                row.state:Hide()
             end
-            row.acceptOnly:Hide()
-            row.acceptLabel:Hide()
-        else
-            row.chainLabel:Hide()
-            row.acceptOnly:Show()
-            row.acceptLabel:Show()
-            row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-            row.acceptLabel:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
-            if stateText then
-                row.state:SetPoint("RIGHT", row.acceptLabel, "LEFT", -8, 0)
-                row.name:SetPoint("RIGHT", row.state, "LEFT", -6, 0)
-                row.hit:SetPoint("RIGHT", row.state, "LEFT", -4, 0)
-            else
-                row.name:SetPoint("RIGHT", row.acceptLabel, "LEFT", -8, 0)
-                row.hit:SetPoint("RIGHT", row.acceptLabel, "LEFT", -4, 0)
-            end
-        end
 
-        local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(quest.level, quest.openId) or ""
-        local titleColor = quest.finished and "|cff88aa88" or "|cffffffff"
-        row.name:SetText(prefix .. titleColor .. (quest.name or "Quest") .. "|r")
-        row.check:SetChecked(included and true or false)
-        if row.locked or row.finished or (blocked and not included) then
-            row.check:Disable()
-            row.acceptOnly:Disable()
-        else
-            row.check:Enable()
-            row.acceptOnly:Enable()
+            if hasChain then
+                local chainLabel = string.format("%d/%d", quest.openIndex or 1, quest.total or 1)
+                if quest.branched then chainLabel = chainLabel .. " · Branch" end
+                row.chainLabel:SetText(chainLabel)
+                row.chainLabel:Show()
+                row.chainLabel:SetTextColor(included and 1 or 0.45, included and 0.82 or 0.45, included and 0 or 0.45)
+                row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
+                if stateText then
+                    row.state:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
+                    row.name:SetPoint("RIGHT", row.state, "LEFT", -6, 0)
+                    row.hit:SetPoint("RIGHT", row.state, "LEFT", -4, 0)
+                else
+                    row.name:SetPoint("RIGHT", row.chainLabel, "LEFT", -6, 0)
+                    row.hit:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
+                end
+                row.acceptOnly:Hide()
+                row.acceptLabel:Hide()
+            else
+                row.chainLabel:Hide()
+                row.acceptOnly:Show()
+                row.acceptLabel:Show()
+                row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                row.acceptLabel:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
+                if stateText then
+                    row.state:SetPoint("RIGHT", row.acceptLabel, "LEFT", -8, 0)
+                    row.name:SetPoint("RIGHT", row.state, "LEFT", -6, 0)
+                    row.hit:SetPoint("RIGHT", row.state, "LEFT", -4, 0)
+                else
+                    row.name:SetPoint("RIGHT", row.acceptLabel, "LEFT", -8, 0)
+                    row.hit:SetPoint("RIGHT", row.acceptLabel, "LEFT", -4, 0)
+                end
+            end
+
+            local prefix = type(ns.QuestLevelPrefix) == "function" and ns.QuestLevelPrefix(quest.level, quest.openId) or ""
+            local titleColor = quest.finished and "|cff88aa88" or "|cffffffff"
+            row.name:SetText(prefix .. titleColor .. (quest.name or "Quest") .. "|r")
+            row.check:SetChecked(included and true or false)
+            if row.locked or row.finished or (blocked and not included) then
+                row.check:Disable()
+                row.acceptOnly:Disable()
+            else
+                row.check:Enable()
+                row.acceptOnly:Enable()
+            end
+            local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(anchorOf(quest)) or false
+            row.acceptOnlyLock = true
+            row.acceptOnly:SetChecked(armed and true or false)
+            row.acceptOnlyLock = false
         end
-        local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(anchorOf(quest)) or false
-        row.acceptOnlyLock = true
-        row.acceptOnly:SetChecked(armed and true or false)
-        row.acceptOnlyLock = false
-        y = y + ROW_QUEST
+        addLine(questRow, "quest:" .. quest.rootId, indent, ROW_QUEST, fillRow)
 
         if chainOpen then
             local chainIndent = indent + CHAIN_INDENT
             for memberIndex, memberId in ipairs(quest.ids or {}) do
                 if not (ns.QuestHidden and ns.QuestHidden(memberId)) then
-                    local record = ns.catalogById and ns.catalogById[memberId]
-                    local name = record and record.name or (ns.QuestName and ns.QuestName(memberId)) or ("Quest " .. memberId)
-                    local level = record and record.level or nil
-                    local role = memberIndex < (quest.openIndex or 1) and "past"
-                        or (memberIndex == (quest.openIndex or 1) and "current" or "followup")
-                    local finished = role == "past" or (ns.IsQuestDone and ns.IsQuestDone(memberId))
-                    local on = memberIncluded(quest, memberId, memberIndex)
-                    local memberIsBlocked = memberBlocked(quest, memberId, memberIndex)
-                    usedChain = usedChain + 1
-                    local member = chainRows[usedChain]
-                    if not member then
-                        member = chainMember()
-                        chainRows[usedChain] = member
+                    local function fillMember(member)
+                        local record = ns.catalogById and ns.catalogById[memberId]
+                        local name = record and record.name or (ns.QuestName and ns.QuestName(memberId)) or ("Quest " .. memberId)
+                        local level = record and record.level or nil
+                        local role = memberIndex < (quest.openIndex or 1) and "past"
+                            or (memberIndex == (quest.openIndex or 1) and "current" or "followup")
+                        local finished = role == "past" or (ns.IsQuestDone and ns.IsQuestDone(memberId))
+                        local on = memberIncluded(quest, memberId, memberIndex)
+                        local memberIsBlocked = memberBlocked(quest, memberId, memberIndex)
+                        member.rootId = quest.rootId
+                        member.memberId = memberId
+                        member.ids = quest.ids
+                        member.role = role
+                        member.done = finished and true or false
+                        member.locked = quest.logged and true or false
+                        member.blocked = memberIsBlocked and not finished
+                        member.included = on and true or false
+                        member.checked = (finished or on) and true or false
+                        member.hover:Hide()
+                        member.mark:SetShown(on and not finished)
+                        member.tipName = name
+                        member.zoneText = memberZone(memberId, zoneLabel)
+                        member.zone:SetText(member.zoneText or "")
+                        member.name:SetText(chainText({
+                            index = memberIndex,
+                            level = level,
+                            id = memberId,
+                            name = name,
+                            role = role,
+                        }, finished))
+                        member.check:SetChecked(member.checked)
+                        if member.locked or finished or role ~= "followup" or (member.blocked and not on) then
+                            member.check:Disable()
+                        else
+                            member.check:Enable()
+                        end
+                        member:SetAlpha(1)
                     end
-                    member:ClearAllPoints()
-                    member:SetPoint("TOPLEFT", child, "TOPLEFT", chainIndent, -y)
-                    member:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-                    member:Show()
-                    member.rootId = quest.rootId
-                    member.memberId = memberId
-                    member.ids = quest.ids
-                    member.role = role
-                    member.done = finished and true or false
-                    member.locked = quest.logged and true or false
-                    member.blocked = memberIsBlocked and not finished
-                    member.included = on and true or false
-                    member.checked = (finished or on) and true or false
-                    member.hover:Hide()
-                    member.mark:SetShown(on and not finished)
-                    member.tipName = name
-                    member.zoneText = memberZone(memberId, zoneLabel)
-                    member.zone:SetText(member.zoneText or "")
-                    member.name:SetText(chainText({
-                        index = memberIndex,
-                        level = level,
-                        id = memberId,
-                        name = name,
-                        role = role,
-                    }, finished))
-                    member.check:SetChecked(member.checked)
-                    if member.locked or finished or role ~= "followup" or (member.blocked and not on) then
-                        member.check:Disable()
-                    else
-                        member.check:Enable()
-                    end
-                    member:SetAlpha(1)
-                    y = y + ROW_CHAIN
+                    addLine(chainMember, "member:" .. quest.rootId .. ":" .. memberId, chainIndent, ROW_CHAIN, fillMember)
                 end
             end
 
-            usedActions = usedActions + 1
-            local action = actionRows[usedActions]
-            if not action then
-                action = chainActions()
-                actionRows[usedActions] = action
+            local function fillAction(action)
+                local blocked = memberBlocked(quest, quest.openId, quest.openIndex or 1)
+                local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(anchorOf(quest)) or false
+                action.rootId = quest.rootId
+                action.openId = quest.openId
+                action.ids = quest.ids
+                action.logged = quest.logged and true or false
+                action.locked = quest.logged and true or false
+                action.finished = quest.finished and true or false
+                action.blocked = blocked
+                action.included = included
+                action.hasChain = true
+                action.openIndex = quest.openIndex
+                action.total = quest.total
+                local hasLater = (quest.openIndex or 1) < (quest.total or 1)
+                action.toggleAll:SetShown(hasLater)
+                if action.locked or action.finished then
+                    action.toggleAll:Disable()
+                    action.acceptOnly:Disable()
+                else
+                    action.toggleAll:Enable()
+                    action.acceptOnly:Enable()
+                end
+                action.acceptOnlyLock = true
+                action.acceptOnly:SetChecked(armed and true or false)
+                action.acceptOnlyLock = false
             end
-            action:ClearAllPoints()
-            action:SetPoint("TOPLEFT", child, "TOPLEFT", chainIndent, -y)
-            action:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-            action:Show()
-            action.rootId = quest.rootId
-            action.openId = quest.openId
-            action.ids = quest.ids
-            action.logged = quest.logged and true or false
-            action.locked = quest.logged and true or false
-            action.finished = quest.finished and true or false
-            action.blocked = blocked
-            action.included = included
-            action.hasChain = true
-            action.openIndex = quest.openIndex
-            action.total = quest.total
-            local hasLater = (quest.openIndex or 1) < (quest.total or 1)
-            action.toggleAll:SetShown(hasLater)
-            if action.locked or action.finished then
-                action.toggleAll:Disable()
-                action.acceptOnly:Disable()
-            else
-                action.toggleAll:Enable()
-                action.acceptOnly:Enable()
-            end
-            action.acceptOnlyLock = true
-            action.acceptOnly:SetChecked(armed and true or false)
-            action.acceptOnlyLock = false
-            y = y + ROW_ACTION
+            addLine(chainActions, "action:" .. quest.rootId, chainIndent, ROW_ACTION, fillAction)
         end
     end
 
     for index, group in ipairs(groups or {}) do
         if index > 1 then y = y + ZONE_GAP end
-        local header = takeHeader()
         local opened = searching or openZones[group.name] == true
         local visible, selected = groupStats(group)
         local current = type(place) == "table" and place.name == group.name
-        header:ClearAllPoints()
-        header:SetHeight(ZONE_HEADER)
-        header:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
-        header:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        header.key = group.name
-        header.nested = false
-        header.name:SetText(group.name)
-        header.name:SetTextColor(1, 0.82, 0)
-        header.meta:SetText(headerMeta(group.minLevel, group.maxLevel, selected, visible))
-        if current then
-            header.bar:SetColorTexture(1, 0.82, 0, 0.16)
-        elseif group.rank and group.rank > 1 then
-            header.bar:SetColorTexture(0.55, 0.7, 0.85, 0.10)
-        else
-            header.bar:SetColorTexture(1, 1, 1, 0.06)
+        local function fillHeader(header)
+            header:SetHeight(ZONE_HEADER)
+            header.key = group.name
+            header.nested = false
+            header.name:SetText(group.name)
+            header.name:SetTextColor(1, 0.82, 0)
+            header.meta:SetText(headerMeta(group.minLevel, group.maxLevel, selected, visible))
+            if current then
+                header.bar:SetColorTexture(1, 0.82, 0, 0.16)
+            elseif group.rank and group.rank > 1 then
+                header.bar:SetColorTexture(0.55, 0.7, 0.85, 0.10)
+            else
+                header.bar:SetColorTexture(1, 1, 1, 0.06)
+            end
+            paintExpand(header.expand, opened)
         end
-        paintExpand(header.expand, opened)
-        header:Show()
-        y = y + ZONE_HEADER
+        addLine(zoneHeader, "zone:" .. group.name, 0, ZONE_HEADER, fillHeader)
         local nested = group.groupOrder or {}
         if opened then
             for _, sub in ipairs(nested) do
-                local subHeader = takeHeader()
                 local subKey = group.name .. "\n" .. sub.name
                 local subOpen = searching or openSubs[subKey] == true
                 local subVisible, subSelected = listStats(sub.rows)
                 local subCurrent = current and type(place.group) == "string" and place.group == sub.name
-                subHeader:ClearAllPoints()
-                subHeader:SetHeight(SUB_HEADER)
-                subHeader:SetPoint("TOPLEFT", child, "TOPLEFT", SUB_INDENT, -y)
-                subHeader:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-                subHeader.key = subKey
-                subHeader.nested = true
-                subHeader.name:SetText(sub.name)
-                subHeader.name:SetTextColor(0.85, 0.85, 0.85)
-                subHeader.meta:SetText(headerMeta(sub.minLevel, sub.maxLevel, subSelected, subVisible))
-                if subCurrent then
-                    subHeader.bar:SetColorTexture(1, 0.82, 0, 0.10)
-                else
-                    subHeader.bar:SetColorTexture(1, 1, 1, 0.03)
+                local function fillSub(subHeader)
+                    subHeader:SetHeight(SUB_HEADER)
+                    subHeader.key = subKey
+                    subHeader.nested = true
+                    subHeader.name:SetText(sub.name)
+                    subHeader.name:SetTextColor(0.85, 0.85, 0.85)
+                    subHeader.meta:SetText(headerMeta(sub.minLevel, sub.maxLevel, subSelected, subVisible))
+                    if subCurrent then
+                        subHeader.bar:SetColorTexture(1, 0.82, 0, 0.10)
+                    else
+                        subHeader.bar:SetColorTexture(1, 1, 1, 0.03)
+                    end
+                    paintExpand(subHeader.expand, subOpen)
                 end
-                paintExpand(subHeader.expand, subOpen)
-                subHeader:Show()
-                y = y + SUB_HEADER
+                addLine(zoneHeader, "sub:" .. subKey, SUB_INDENT, SUB_HEADER, fillSub)
                 if subOpen then
                     for _, quest in ipairs(sub.rows) do
                         drawQuest(quest, SUB_INDENT, sub.name)
@@ -972,11 +993,26 @@ local function paint()
         end
     end
 
-    for index = usedHeaders + 1, #headers do headers[index]:Hide() end
-    for index = usedRows + 1, #rows do rows[index]:Hide() end
-    for index = usedChain + 1, #chainRows do chainRows[index]:Hide() end
-    for index = usedActions + 1, #actionRows do actionRows[index]:Hide() end
+    -- This can move the scroll position, so it runs while the old lines still stand.
     fit(scroll, math.max(y, 1))
+    local held = {}
+    for _, line in ipairs(lines) do
+        if line.widget and not held[line.key] then
+            held[line.key] = line
+        else
+            release(line)
+        end
+    end
+    lines = nextLines
+    for _, line in ipairs(lines) do
+        local old = held[line.key]
+        if old and old.make == line.make then
+            held[line.key] = nil
+            putLine(line, old.widget)
+        end
+    end
+    for _, old in pairs(held) do release(old) end
+    showLines()
 
     if indexing and not ns.catalogFailed then
         local progress = type(ns.catalogProgress) == "number" and math.floor(ns.catalogProgress * 100) or 0
@@ -1003,6 +1039,7 @@ function ns.RenderCatalog()
     paint()
     silent = false
 end
+ns.RenderCatalog = ns.Guarded(ns.RenderCatalog, function() silent = false end)
 
 function ns.SetCatalogShown(shown)
     ns.catalogPageShown = shown and true or false

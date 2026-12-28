@@ -109,6 +109,23 @@ function ns.Band(a, b)
     return result
 end
 
+-- Runs fn and hands a Lua error to the client's error handler. `reset` clears the
+-- caller's own flags first, so one failed paint cannot leave a window dead.
+function ns.Guarded(fn, reset)
+    return function(...)
+        local args, count = { ... }, select("#", ...)
+        xpcall(function() fn(unpack(args, 1, count)) end, function(message)
+            if reset then reset() end
+            ns.ReportError(message)
+        end)
+    end
+end
+
+function ns.ReportError(message)
+    local handler = type(geterrorhandler) == "function" and geterrorhandler() or nil
+    if type(handler) == "function" then handler(message) end
+end
+
 function ns.Say(message)
     print("|cffd4b44aClear the Log:|r " .. tostring(message))
 end
@@ -788,7 +805,7 @@ local function combatLocked()
     return InCombatLockdown and InCombatLockdown()
 end
 
-local function defer(reasons)
+function ns.DeferRefresh(reasons)
     local deferred = ns.deferred
     if type(deferred) ~= "table" then deferred = {} end
     for key, value in pairs(reasons) do deferred[key] = value end
@@ -861,6 +878,8 @@ function ns.SkipStep(index)
     local steps = plan and plan.steps
     local stop = steps and steps[index]
     if not stop or stop.skipped or not ns.StepKey then return end
+    -- The quests behind a level step need that level. There is nothing to skip to.
+    if stop.kind == "level" then return end
     local key = ns.StepKey(stop)
     ns.CharDB().skipped[key] = true
     if ns.CharDB().guideStart == key then ns.CharDB().guideStart = nil end
@@ -1255,6 +1274,7 @@ end
 -- already a step, when auto-add is on and that quest is included.
 -- Finishing a step never does. A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
+    if not ns.lastPlan then return true end
     if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
         return true
     end
@@ -1263,7 +1283,8 @@ local function needsRebuild(reasons, accepts, rows)
     end
     if reasons.level and ns.LevelUnlockNeedsRebuild then
         local newLevel = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
-        return ns.LevelUnlockNeedsRebuild(ns.lastPlan, ns.previousPlayerLevel, newLevel)
+        -- An accept can share this refresh. It still has to be checked below.
+        if ns.LevelUnlockNeedsRebuild(ns.lastPlan, ns.previousPlayerLevel, newLevel) then return true end
     end
     if reasons.accept and ns.CharDB().autoTrack == true then
         local live = rowsById(rows)
@@ -1275,7 +1296,6 @@ local function needsRebuild(reasons, accepts, rows)
         end)
         if rebuild then return true end
     end
-    if not ns.lastPlan then return true end
     return false
 end
 
@@ -1310,7 +1330,7 @@ function ns.Refresh(reasons)
     if not ns.ready then return end
     reasons = reasons or {}
     if combatLocked() then
-        defer(reasons)
+        ns.DeferRefresh(reasons)
         return
     end
 
@@ -1427,6 +1447,10 @@ function ns.Refresh(reasons)
         end
         if ns.PlaceDungeonRuns then
             plan.steps = ns.PlaceDungeonRuns(plan.steps)
+            -- The run steps are new, so a saved skip has to be put back on them.
+            if ns.HasUnmarkedSkip and ns.HasUnmarkedSkip(plan.steps) then
+                plan.steps = ns.ApplySkips(plan.steps)
+            end
         end
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end

@@ -225,8 +225,9 @@ local options = chrome("ClearTheLogOptions", 480, 460, "posOptions", -260, 40, n
 })
 options.title:SetText(ns.TITLE)
 local addonVersion = ""
-if type(GetAddOnMetadata) == "function" then
-    local value = GetAddOnMetadata("ClearTheLog", "Version")
+do
+    local read = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
+    local value = type(read) == "function" and read("ClearTheLog", "Version") or nil
     if type(value) == "string" then addonVersion = value end
 end
 options.subtitle:SetText(addonVersion ~= "" and ("Version " .. addonVersion) or "")
@@ -1289,8 +1290,10 @@ local function paintCurrentCard(stop, index)
     captionButton(currentCard.action, stop.skipped and "Undo" or "Skip", stop.skipped and 44 or 40)
     currentCard.action:ClearAllPoints()
     currentCard.action:SetPoint("TOPRIGHT", -8, -8)
-    currentCard.action:Show()
-    local anchor = currentCard.action
+    -- A level step has to be reached. It only offers Remove for its quest.
+    local canSkip = stop.kind ~= "level"
+    currentCard.action:SetShown(canSkip)
+    local anchor = canSkip and currentCard.action or nil
     if showAside then
         captionButton(currentCard.aside, "Side", 40)
         currentCard.aside:ClearAllPoints()
@@ -1303,7 +1306,11 @@ local function paintCurrentCard(stop, index)
     if showDrop then
         captionButton(currentCard.drop, "Remove", 62)
         currentCard.drop:ClearAllPoints()
-        currentCard.drop:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        if anchor then
+            currentCard.drop:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        else
+            currentCard.drop:SetPoint("TOPRIGHT", -8, -8)
+        end
         currentCard.drop:Show()
     else
         currentCard.drop:Hide()
@@ -3661,6 +3668,20 @@ bindTip(questsButton, "Plan Route", "Opens the plan. Current Route is what the g
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end
+
+-- The file is at Lua's limit of 200 locals, so these stay inside a function.
+function ns.GuardWindows()
+    local function reset()
+        silent = false
+        buildingQuestTip = false
+    end
+    for _, name in ipairs({ "PaintOptions", "RenderGuide", "RenderQuests", "RenderRoute", "RenderUtility", "RenderCustom" }) do
+        ns[name] = ns.Guarded(ns[name], reset)
+    end
+    showQuestTip = ns.Guarded(showQuestTip, reset)
+    showChainTip = ns.Guarded(showChainTip, reset)
+end
+ns.GuardWindows()
 
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end

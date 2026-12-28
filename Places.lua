@@ -651,8 +651,17 @@ end
 
 local ARRIVE = 0.5
 
+local function planHasVisit()
+    local steps = ns.lastPlan and ns.lastPlan.steps
+    if type(steps) ~= "table" then return false end
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" and stop.kind == "visit" then return true end
+    end
+    return false
+end
+
 function ns.CompleteVisitsHere()
-    if type(ns.PlayerLocation) ~= "function" then return end
+    if type(ns.PlayerLocation) ~= "function" or not planHasVisit() then return end
     local location = ns.PlayerLocation()
     if type(location) ~= "table" or type(location.areaId) ~= "number" then return end
     if type(location.x) ~= "number" or type(location.y) ~= "number" then return end

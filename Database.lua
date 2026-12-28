@@ -115,9 +115,14 @@ function ns.ReadDungeonEntrances(source)
     return list
 end
 
+local entranceList, entranceSource
+
 function ns.DungeonEntrances()
     if ns.dbOpen == nil then ns.OpenDatabase() end
-    return ns.ReadDungeonEntrances(dungeonTable)
+    if not entranceList or entranceSource ~= dungeonTable then
+        entranceList, entranceSource = ns.ReadDungeonEntrances(dungeonTable), dungeonTable
+    end
+    return entranceList
 end
 
 function ns.OpenDatabase()
@@ -290,9 +295,46 @@ end
 
 local callCache = {}
 local CALL_MISSING = {}
+-- What QuestieDB says about spawns. It only changes with a correction or a language.
+local pointCache = {}
+local zoneLabels = {}
+local dropRates = {}
+local dataStamp
+
+-- Every correction replaces the overlay table, so the tables themselves are the stamp.
+local function readStamp()
+    local l10n = type(LibQuestieDB) == "table" and LibQuestieDB.l10n or nil
+    local stamp = { type(l10n) == "table" and l10n.currentLocale or false }
+    for index, db in ipairs({ QuestDB or false, NpcDB or false, ItemDB or false, ObjectDB or false }) do
+        local overlay = type(db) == "table" and db.overlay or nil
+        if type(overlay) ~= "table" then return nil end
+        stamp[index + 1] = overlay
+    end
+    return stamp
+end
+
+-- Drops everything read from QuestieDB once its data changed. Without a stamp
+-- it cannot tell, so it always drops.
+function ns.CheckQuestData()
+    local stamp = readStamp()
+    local same = stamp ~= nil and dataStamp ~= nil
+    if same then
+        for index = 1, 5 do
+            if stamp[index] ~= dataStamp[index] then same = false break end
+        end
+    end
+    if same then return end
+    dataStamp = stamp
+    callCache = {}
+    pointCache = {}
+    zoneLabels = {}
+    dropRates = {}
+end
 
 function ns.InvalidateQuestCache()
-    callCache = {}
+    ns.CheckQuestData()
+    zoneLabels = {}
+    dropRates = {}
     tagCache = {}
     groupSizeCache = {}
     fightCache = {}
@@ -414,11 +456,17 @@ function ns.AreaList()
     return list
 end
 
+local continents = {}
+
 function ns.ContinentOfArea(areaId)
     if not areaToUi or type(areaId) ~= "number" then return nil end
     local mapId = areaToUi[areaId]
     if type(mapId) ~= "number" or mapId == 0 then return nil end
-    return continentOfMap(mapId)
+    local known = continents[mapId]
+    if known then return known end
+    known = continentOfMap(mapId)
+    continents[mapId] = known
+    return known
 end
 
 local function areaFromMap(mapId)
@@ -1118,7 +1166,28 @@ local function sourceLevel(db, id)
     return level
 end
 
+-- The returned list is shared. Callers read it and never change it.
+local readSpawnPoints
+
 local function spawnPoints(db, ids, idLimit, pointLimit, combat)
+    if type(ids) ~= "table" or type(db) ~= "table" then return readSpawnPoints(db, ids, idLimit, pointLimit, combat) end
+    local parts = { tostring(idLimit), tostring(pointLimit), combat and "c" or "-" }
+    for _, id in ipairs(ids) do parts[#parts + 1] = tostring(id) end
+    local key = table.concat(parts, ",")
+    local byDb = pointCache[db]
+    if not byDb then
+        byDb = {}
+        pointCache[db] = byDb
+    end
+    local points = byDb[key]
+    if not points then
+        points = readSpawnPoints(db, ids, idLimit, pointLimit, combat)
+        byDb[key] = points
+    end
+    return points
+end
+
+function readSpawnPoints(db, ids, idLimit, pointLimit, combat)
     local points = {}
     if type(ids) ~= "table" then return points end
     local seen = 0
@@ -1194,12 +1263,14 @@ local function meanPoint(points)
     }
 end
 
--- One place per camp. Camps are split by zone, then by a gap on that zone's
--- map. Six or more points use their mean. A smaller camp keeps the old rule:
--- nearest point in the player's zone, otherwise the first listed point, with
--- the quest zone ahead of any other zone.
-function ns.CampPlaces(points, player, preferArea)
-    if type(points) ~= "table" or points[1] == nil then return nil end
+-- The camps only depend on the points, not on the player. Weak keys drop them
+-- together with the list they came from.
+local campCache = setmetatable({}, { __mode = "k" })
+
+local function campGroups(points)
+    local known = campCache[points]
+    if known then return known end
+    local camps = {}
     local byZone, zoneOrder = {}, {}
     for index, point in ipairs(points) do
         if type(point) == "table" and type(point.areaId) == "number" then
@@ -1213,7 +1284,6 @@ function ns.CampPlaces(points, player, preferArea)
         end
     end
     local gap2 = CAMP_GAP * CAMP_GAP
-    local places = {}
     for _, zone in ipairs(zoneOrder) do
         local bucket = byZone[zone]
         local parent = {}
@@ -1225,16 +1295,26 @@ function ns.CampPlaces(points, player, preferArea)
             end
             return index
         end
-        for left = 1, #bucket do
-            local a = bucket[left].point
-            for right = left + 1, #bucket do
-                local b = bucket[right].point
-                local dx, dy = a.x - b.x, a.y - b.y
-                if dx * dx + dy * dy <= gap2 then
-                    local ra, rb = find(left), find(right)
-                    if ra ~= rb then parent[rb] = ra end
+        -- Two points within the gap are at most one cell apart.
+        local cells = {}
+        for index = 1, #bucket do
+            local point = bucket[index].point
+            local cx, cy = math.floor(point.x / CAMP_GAP), math.floor(point.y / CAMP_GAP)
+            for column = cx - 1, cx + 1 do
+                for line = cy - 1, cy + 1 do
+                    for _, other in ipairs(cells[column * 1000 + line] or {}) do
+                        local near = bucket[other].point
+                        local dx, dy = near.x - point.x, near.y - point.y
+                        if dx * dx + dy * dy <= gap2 then
+                            local ra, rb = find(other), find(index)
+                            if ra ~= rb then parent[rb] = ra end
+                        end
+                    end
                 end
             end
+            local cell = cx * 1000 + cy
+            cells[cell] = cells[cell] or {}
+            table.insert(cells[cell], index)
         end
         local groups, order = {}, {}
         for index = 1, #bucket do
@@ -1251,9 +1331,23 @@ function ns.CampPlaces(points, player, preferArea)
         for _, group in ipairs(order) do
             local members = {}
             for _, entry in ipairs(group) do members[#members + 1] = entry.point end
-            local place = #members >= CAMP_MEAN and meanPoint(members) or chosenPoint(members, player, preferArea)
-            if place then places[#places + 1] = place end
+            camps[#camps + 1] = members
         end
+    end
+    campCache[points] = camps
+    return camps
+end
+
+-- One place per camp. Camps are split by zone, then by a gap on that zone's
+-- map. Six or more points use their mean. A smaller camp keeps the old rule:
+-- nearest point in the player's zone, otherwise the first listed point, with
+-- the quest zone ahead of any other zone.
+function ns.CampPlaces(points, player, preferArea)
+    if type(points) ~= "table" or points[1] == nil then return nil end
+    local places = {}
+    for _, members in ipairs(campGroups(points)) do
+        local place = #members >= CAMP_MEAN and meanPoint(members) or chosenPoint(members, player, preferArea)
+        if place then places[#places + 1] = place end
     end
     if places[1] == nil then return nil end
     return places
@@ -1319,6 +1413,8 @@ end
 -- Mean percent across every mob Questie lists for the item. Mobs with no
 -- rate are left out. Nil when none of them have one.
 function ns.AverageDropRate(itemId)
+    local known = type(itemId) == "number" and dropRates[itemId] or nil
+    if known then return known end
     local drops = idList("npcDrops", itemId)
     if not drops then return nil end
     local sum, count = 0, 0
@@ -1332,7 +1428,8 @@ function ns.AverageDropRate(itemId)
         end
     end
     if count == 0 then return nil end
-    return sum / count
+    dropRates[itemId] = sum / count
+    return dropRates[itemId]
 end
 
 -- One seller always stays. Two sellers keep the side that can buy from them.
@@ -2102,7 +2199,24 @@ function ns.QuestObjectiveLines(questId)
     return lines
 end
 
+-- The label asks for every spawn of the quest, and a tooltip shows several labels.
 function ns.ObjectiveZoneLabel(questId)
+    if type(questId) ~= "number" then return ns.ReadObjectiveZones(questId) end
+    ns.CheckQuestData()
+    local level = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or false
+    local cap = type(ns.LevelCap) == "function" and ns.LevelCap() or false
+    if zoneLabels.level ~= level or zoneLabels.cap ~= cap then
+        zoneLabels = { level = level, cap = cap }
+    end
+    local label = zoneLabels[questId]
+    if not label then
+        label = ns.ReadObjectiveZones(questId)
+        zoneLabels[questId] = label
+    end
+    return label
+end
+
+function ns.ReadObjectiveZones(questId)
     local function fallback()
         local zone = ns.QuestNumber(questId, "zoneOrSort")
         if zone and zone > 0 then

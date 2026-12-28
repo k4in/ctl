@@ -54,7 +54,8 @@ end
 
 local function rewardNeedsChoice()
     local choices = call(GetNumQuestChoices)
-    return type(choices) == "number" and choices > 1
+    -- An unreadable count can hide a choice, and a taken reward cannot be undone.
+    return type(choices) ~= "number" or choices > 1
 end
 
 local function acceptDetail()
@@ -214,13 +215,15 @@ end
 
 -- The gossip and quest frames need a moment before a click lands.
 local AUTO_DELAY = 0.25
-local waiting
+local newest = {}
 
-local function later(action)
-    if waiting then return end
-    waiting = true
+-- A newer frame replaces the one still waiting. Quests that complete on their
+-- own have no frame yet and wait separately.
+local function later(slot, action)
+    newest[slot] = action
     local function run()
-        waiting = false
+        if newest[slot] ~= action then return end
+        newest[slot] = nil
         action()
     end
     if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
@@ -233,7 +236,7 @@ end
 local frame = CreateFrame("Frame")
 frame:SetScript("OnEvent", function(_, event, arg1)
     if not (autoTurnIn() or autoAccept()) then return end
-    later(function()
+    later(event == "QUEST_AUTOCOMPLETE" and "auto" or "frame", function()
         if event == "GOSSIP_SHOW" then
             onGossip()
         elseif event == "QUEST_GREETING" then
