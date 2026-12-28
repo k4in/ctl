@@ -16,7 +16,8 @@ local silent = false
 local query = ""
 local openZones = {}
 local openSubs = {}
-local openChains = {}
+-- Chains start open. Only the ones the player closed are kept here.
+local closedChains = {}
 
 local function clip(line)
     line:SetJustifyH("LEFT")
@@ -128,7 +129,7 @@ hint:SetPoint("TOPLEFT", 24, -122)
 hint:SetPoint("RIGHT", parent, "RIGHT", -24, 0)
 hint:SetJustifyH("LEFT")
 hint:SetWordWrap(true)
-hint:SetText("Check a quest to add it to the guide. Open a chain to choose follow-ups.")
+hint:SetText("Check a quest to add it to the guide. Choose follow-ups in its chain.")
 
 local scroll = CreateFrame("ScrollFrame", "ClearTheLogCatalogScroll", parent, "UIPanelScrollFrameTemplate")
 scroll:SetPoint("TOPLEFT", 16, -146)
@@ -625,7 +626,7 @@ local function questRow()
         elseif row.blocked and not row.included then
             lines[#lines + 1] = { text = "Add the missing quests to the guide first.", r = 1, g = 0.35, b = 0.35 }
         else
-            lines[#lines + 1] = { text = "Check to add this quest to the guide. Open the chain to choose follow-ups.", r = 0.8, g = 0.8, b = 0.8 }
+            lines[#lines + 1] = { text = "Check to add this quest to the guide. Choose follow-ups in its chain.", r = 0.8, g = 0.8, b = 0.8 }
         end
         return lines
     end
@@ -662,12 +663,12 @@ local function questRow()
     row.expand:SetScript("OnClick", function()
         if silent or not row.rootId or not row.hasChain then return end
         if query:match("%S") then return end
-        openChains[row.rootId] = not openChains[row.rootId]
+        closedChains[row.rootId] = not closedChains[row.rootId]
         if ns.RenderCatalog then ns.RenderCatalog() end
     end)
     row.expand:SetScript("OnEnter", function(self)
-        showTip(self, openChains[row.rootId] and "Hide chain" or "Show chain", {
-            { text = "Opens every quest in this chain.", r = 1, g = 1, b = 1 },
+        showTip(self, closedChains[row.rootId] and "Show chain" or "Hide chain", {
+            { text = "Shows or hides every quest in this chain.", r = 1, g = 1, b = 1 },
         })
     end)
     row.expand:SetScript("OnLeave", hideTip)
@@ -748,7 +749,7 @@ local function paint()
         usedRows = usedRows + 1
         local shaded = usedRows % 2 == 0
         local hasChain = (quest.total or 1) > 1
-        local chainOpen = hasChain and (searching or openChains[quest.rootId] == true)
+        local chainOpen = hasChain and (searching or not closedChains[quest.rootId])
         local included = headerIncluded(quest)
         if included then picked = picked + 1 end
         local function fillRow(row)
