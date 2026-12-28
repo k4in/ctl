@@ -315,7 +315,7 @@ function ns.ApplySkips(ordered)
         result[#result + 1] = stop
     end
     if #parked > 0 and ns.OrderStops then
-        local tail = ns.OrderStops(parked, nil, {}, nil, nil, false, true)
+        local tail = ns.OrderStops(parked, nil, {}, nil, nil, true)
         if type(tail) == "table" then
             for _, stop in ipairs(tail) do
                 stop.parked = true
@@ -379,7 +379,7 @@ function ns.PlanHasDungeonRun(plan)
     return false
 end
 
-local function playerDungeon()
+function ns.PlayerDungeon()
     if type(ns.PlayerLocation) ~= "function" or type(ns.DungeonKey) ~= "function" then return nil end
     local location = ns.PlayerLocation()
     if type(location) ~= "table" then return nil end
@@ -404,26 +404,9 @@ local function dungeonRunStop(dungeonId, player)
     }
 end
 
--- Outdoor accepts of a dungeon quest come before the one run. Inside order is
--- only the list under that entrance. A later run starts only when an outdoor
--- turn-in unlocks a new inside step.
-function ns.PlaceDungeonRuns(steps)
-    if type(steps) ~= "table" then return steps end
-    local pool, skippedRun = {}, {}
-    for _, stop in ipairs(steps) do
-        if type(stop) == "table" then
-            if runVisit(stop) then
-                if stop.skipped or stop.parked then
-                    skippedRun[stop.dungeonRun] = true
-                    pool[#pool + 1] = stop
-                end
-            else
-                stop.dungeonInside = nil
-                pool[#pool + 1] = stop
-            end
-        end
-    end
-
+-- Which steps have to be done before a given one. A quest that is not in the
+-- list does not hold anything up.
+function ns.StepWaits(pool)
     local objectives, turnin, accept, level = {}, {}, {}, {}
     for _, stop in ipairs(pool) do
         local questId = stop.questId
@@ -443,7 +426,7 @@ function ns.PlaceDungeonRuns(steps)
         end
     end
 
-    local function predecessors(stop)
+    return function(stop)
         local list = {}
         if stop.kind == "turnin" then
             for _, obj in ipairs(objectives[stop.questId] or {}) do list[#list + 1] = obj end
@@ -470,6 +453,34 @@ function ns.PlaceDungeonRuns(steps)
         end
         return list
     end
+end
+
+-- Outdoor accepts of a dungeon quest come before the one run. Inside order is
+-- only the list under that entrance. A later run starts only when an outdoor
+-- turn-in unlocks a new inside step.
+function ns.PlaceDungeonRuns(steps)
+    if type(steps) ~= "table" then return steps end
+    local pool, skippedRun, earlierRuns = {}, {}, {}
+    for _, stop in ipairs(steps) do
+        if type(stop) == "table" then
+            if runVisit(stop) then
+                if stop.skipped then
+                    skippedRun[stop.dungeonRun] = true
+                    pool[#pool + 1] = stop
+                else
+                    -- The same run keeps its step, and with it the measured travel time.
+                    local runs = earlierRuns[stop.dungeonRun] or {}
+                    earlierRuns[stop.dungeonRun] = runs
+                    runs[#runs + 1] = stop
+                end
+            else
+                stop.dungeonInside = nil
+                pool[#pool + 1] = stop
+            end
+        end
+    end
+
+    local predecessors = ns.StepWaits(pool)
 
     local function unlocked(stop, placed, block)
         for _, earlier in ipairs(predecessors(stop)) do
@@ -515,7 +526,7 @@ function ns.PlaceDungeonRuns(steps)
     end
 
     local player = type(ns.PlayerLocation) == "function" and ns.PlayerLocation() or nil
-    local insideNow = playerDungeon()
+    local insideNow = ns.PlayerDungeon()
     local taken, placed = {}, {}
     local heldInside, heldTurnin = {}, {}
     local result = {}
@@ -543,7 +554,10 @@ function ns.PlaceDungeonRuns(steps)
         end
         if #block == 0 then return false end
         if insideNow ~= dungeonId and not skippedRun[dungeonId] then
-            emit(dungeonRunStop(dungeonId, player))
+            local runs = earlierRuns[dungeonId]
+            local run = runs and table.remove(runs, 1) or dungeonRunStop(dungeonId, player)
+            run.parked = nil
+            emit(run)
         end
         for _, cand in ipairs(block) do
             cand.dungeonInside = dungeonId
@@ -610,7 +624,7 @@ function ns.ParkLevelGates(steps)
     for _, stop in ipairs(steps) do
         if type(stop) == "table" and stop.kind == "level" then
             for _, questId in ipairs(ns.LevelGateQuests(stop)) do
-                gated[questId] = true
+                gated[questId] = math.max(gated[questId] or 0, stop.requiredLevel or 0)
             end
         end
     end
@@ -637,6 +651,17 @@ function ns.ParkLevelGates(steps)
             head[#head + 1] = stop
         end
     end
+    -- The lower level comes up first, together with the quests it opens.
+    local place = {}
+    for index, stop in ipairs(gates) do place[stop] = index end
+    local function levelOf(stop)
+        return stop.kind == "level" and stop.requiredLevel or gated[stop.questId] or 0
+    end
+    table.sort(gates, function(a, b)
+        local left, right = levelOf(a), levelOf(b)
+        if left ~= right then return left < right end
+        return place[a] < place[b]
+    end)
     for _, stop in ipairs(gates) do head[#head + 1] = stop end
     for _, stop in ipairs(tail) do head[#head + 1] = stop end
     return head
@@ -883,8 +908,6 @@ local EXACT_LIMIT = 8
 local IMPROVE_LIMIT = 40
 -- Blizzard refuses another quest once the log already holds this many.
 ns.QUEST_LOG_LIMIT = 40
--- Above this, a full distance matrix no longer fits the search budget.
-local NEIGHBOR_CUTOFF = 32
 local FAR_ZONE = 1000000
 local FAR_WORLD = 100000000
 local UNREACHABLE = 1000000
@@ -896,6 +919,8 @@ local function hasPoint(stop)
     return type(stop.areaId) == "number" and stop.areaId > 0
         and type(stop.x) == "number" and type(stop.y) == "number"
 end
+
+ns.HasTourPoint = hasPoint
 
 -- A used spawn can count again after this many seconds.
 ns.SPAWN_RESET = 90
@@ -1100,6 +1125,9 @@ function ns.HiddenTour(stop, from, now)
         end
     end
     if hidden[1] == nil then return false end
+    if not stop.home and type(stop.x) == "number" then
+        stop.home = { areaId = stop.areaId, x = stop.x, y = stop.y }
+    end
     local first, last = hidden[1], hidden[#hidden]
     local moved = stop.areaId ~= first.areaId or stop.x ~= first.x or stop.y ~= first.y
     stop.areaId, stop.x, stop.y = first.areaId, first.x, first.y
@@ -1290,21 +1318,6 @@ function ns.TotalSeconds(steps)
     return total
 end
 
-function ns.StampTravel(steps, player, cost)
-    if type(steps) ~= "table" or type(cost) ~= "function" then return end
-    local previous
-    for _, stop in ipairs(steps) do
-        stop.travelSeconds = nil
-        if not stop.skipped and not stop.parked and not stop.aside and hasPoint(stop) then
-            local seconds = cost(previous and ns.LeavePoint(previous) or previous, stop)
-            if type(seconds) == "number" and seconds >= 0 and seconds < UNREACHABLE then
-                stop.travelSeconds = seconds
-            end
-            previous = stop
-        end
-    end
-end
-
 local function countWord(count, one, many)
     if count == 1 then return "1 " .. one end
     return tostring(count) .. " " .. many
@@ -1351,63 +1364,6 @@ function ns.CheapTravel(player, fromStop, toStop)
     return FAR_WORLD
 end
 
--- Steps worth measuring from `from`. Same zone first, then a couple of entrances
--- per other zone, then a few more nearby ones. The search falls back to every
--- step when none of these is allowed yet.
-function ns.TourNeighbors(count, zoneOf, rank)
-    if type(count) ~= "number" or count < 2 or type(zoneOf) ~= "function" or type(rank) ~= "function" then
-        return nil
-    end
-    local neighbors = {}
-    local function build(from)
-        local fromZone = zoneOf(from)
-        local scored = {}
-        for to = 1, count do
-            if to ~= from then
-                local value = rank(from, to)
-                scored[#scored + 1] = {
-                    to = to,
-                    zone = zoneOf(to),
-                    rank = type(value) == "number" and value or 0,
-                }
-            end
-        end
-        table.sort(scored, function(a, b)
-            if a.rank ~= b.rank then return a.rank < b.rank end
-            return a.to < b.to
-        end)
-        local picked, list = {}, {}
-        local function take(to)
-            if to == from or picked[to] then return false end
-            picked[to] = true
-            list[#list + 1] = to
-            return true
-        end
-        local same = 0
-        for _, item in ipairs(scored) do
-            if fromZone ~= nil and item.zone == fromZone and same < 24 and take(item.to) then
-                same = same + 1
-            end
-        end
-        local perZone = {}
-        for _, item in ipairs(scored) do
-            if item.zone ~= fromZone then
-                local used = perZone[item.zone] or 0
-                if used < 2 and take(item.to) then perZone[item.zone] = used + 1 end
-            end
-        end
-        local extra = 0
-        for _, item in ipairs(scored) do
-            if extra >= 6 then break end
-            if take(item.to) then extra = extra + 1 end
-        end
-        neighbors[from] = list
-    end
-    build(0)
-    for index = 1, count do build(index) end
-    return neighbors
-end
-
 -- Yields once this frame's share is used up. Outside the tour it does nothing.
 local TOUR_SLICE = 6
 
@@ -1422,13 +1378,9 @@ end
 -- options.last stays at the end when a guide end is set, and the search aims at it.
 -- Without options.last the search is the same open tour as before.
 -- cost(fromIndex, toIndex) uses 0 for the player. ready(index, seen) is precedence.
--- options.thorough keeps searching past the first local improvement. A log of
--- 40-80 steps is the normal case, and a dozen reversals stop well short of a short route.
+-- This is the rough order shown until Route.lua has worked out the real one.
 function ns.TourOrder(count, cost, ready, first, options)
     if count < 1 then return {} end
-    local thorough = type(options) == "table" and options.thorough or false
-    local neighbors = type(options) == "table" and options.neighbors or nil
-    local group = type(options) == "table" and options.group or nil
     local fixedEnd
     if type(options) == "table" and type(options.last) == "number" then
         local candidate = options.last
@@ -1438,17 +1390,6 @@ function ns.TourOrder(count, cost, ready, first, options)
     end
     if first == fixedEnd then first = nil end
     local endLock = fixedEnd and 1 or 0
-    local member
-    if type(neighbors) == "table" then
-        member = {}
-        for from, list in pairs(neighbors) do
-            if type(list) == "table" then
-                local set = {}
-                for _, to in ipairs(list) do set[to] = true end
-                member[from] = set
-            end
-        end
-    end
     -- The search asks for the same legs thousands of times. One call keeps each leg.
     -- `nil` is an answer too, so it is stored as false.
     local askCost, asked = cost, {}
@@ -1467,16 +1408,6 @@ function ns.TourOrder(count, cost, ready, first, options)
         if value == false then return nil end
         return value
     end
-    -- A long search hands the frame back in small slices.
-    local function breathe()
-        if thorough then ns.TourPause() end
-    end
-    local function linked(from, to)
-        if not member then return true end
-        local set = member[from]
-        if not set then return true end
-        return set[to] == true
-    end
     local function nearest()
         local order, seen = {}, {}
         local from, start = 0, 1
@@ -1486,24 +1417,15 @@ function ns.TourOrder(count, cost, ready, first, options)
             order[1], seen[first], from, start = first, true, first, 2
         end
         for step = start, limit do
-            breathe()
             local best, bestCost
-            local function consider(to, restricted)
+            local function consider(to)
                 if seen[to] or not ready(to, seen) then return end
-                if restricted and not linked(from, to) then return end
                 local value = cost(from, to)
                 if value ~= nil and (not best or value < bestCost or (value == bestCost and to < best)) then
                     best, bestCost = to, value
                 end
             end
-            if neighbors and neighbors[from] then
-                for _, to in ipairs(neighbors[from]) do consider(to, true) end
-            else
-                for to = 1, count do consider(to, false) end
-            end
-            if not best and neighbors then
-                for to = 1, count do consider(to, false) end
-            end
+            for to = 1, count do consider(to) end
             if not best then
                 for to = 1, count do
                     if not seen[to] then best = to break end
@@ -1636,398 +1558,18 @@ function ns.TourOrder(count, cost, ready, first, options)
     local order = nearest()
     if not first and count <= EXACT_LIMIT then
         order = exact(order) or order
-        -- A handful of steps is already solved. Further passes cannot beat it.
-        if thorough then return order or {} end
     end
-    if not thorough then
-        if order and #order <= IMPROVE_LIMIT then
-            local locked = first and 1 or 0
-            local guard = 0
-            while order and guard < 12 do
-                guard = guard + 1
-                local improved = improve(order, locked)
-                if not improved then break end
-                order = improved
-            end
-        end
-        return order or {}
-    end
-
-    -- Relocate keeps a block in its own order, so a quest chain can move
-    -- without turning the chain around. Reversal only tidies a short window.
-    local locked = first and 1 or 0
-    local function copied(list)
-        local out = {}
-        for index = 1, #list do out[index] = list[index] end
-        return out
-    end
-    local function usable(list)
-        return type(list) == "table" and #list == count and legal(list)
-    end
-    local function keep(best, candidate)
-        if not usable(candidate) then return best end
-        if not best or total(candidate) < total(best) then return copied(candidate) end
-        return best
-    end
-
-    local preds, predSet = {}, {}
-    do
-        local seen = {}
-        for at = 1, count do seen[at] = true end
-        for node = 1, count do
-            local list, set = {}, {}
-            for other = 1, count do
-                if other ~= node then
-                    seen[other] = nil
-                    if not ready(node, seen) then
-                        list[#list + 1] = other
-                        set[other] = true
-                    end
-                    seen[other] = true
-                end
-            end
-            preds[node], predSet[node] = list, set
-        end
-    end
-
-    local function insertion()
-        local built, seen, placed = {}, {}, {}
-        local function place(node, at)
-            table.insert(built, at, node)
-            seen[node] = true
-            placed[node] = at
-            for index = at, #built do placed[built[index]] = index end
-        end
-        if first then place(first, 1) end
+    if order and #order <= IMPROVE_LIMIT then
+        local locked = first and 1 or 0
         local guard = 0
-        while #built < count - endLock and guard <= count do
+        while order and guard < 12 do
             guard = guard + 1
-            local bestNode, bestAt, bestDelta
-            local function try(node, restricted)
-                local earliest = locked + 1
-                for _, pred in ipairs(preds[node]) do
-                    local at = placed[pred]
-                    if at and at + 1 > earliest then earliest = at + 1 end
-                end
-                local found = false
-                for at = earliest, #built + 1 do
-                    local prev = built[at - 1] or 0
-                    local nxt = built[at]
-                    if not restricted or (linked(prev, node) and (not nxt or linked(node, nxt))) then
-                        found = true
-                        local delta = legCost(prev, node)
-                        if nxt then delta = delta + legCost(node, nxt) - legCost(prev, nxt) end
-                        if not bestDelta or delta < bestDelta or (delta == bestDelta and node < bestNode) then
-                            bestNode, bestAt, bestDelta = node, at, delta
-                        end
-                    end
-                end
-                return found
-            end
-            local pending = false
-            for node = 1, count do
-                if node ~= fixedEnd and not seen[node] and ready(node, seen) then
-                    breathe()
-                    pending = true
-                    if neighbors and not try(node, true) then try(node, false) end
-                    if not neighbors then try(node, false) end
-                end
-            end
-            if bestNode then
-                place(bestNode, bestAt)
-            elseif pending or guard > 0 then
-                for node = 1, count do
-                    if node ~= fixedEnd and not seen[node] then
-                        place(node, #built + 1)
-                        break
-                    end
-                end
-            end
-        end
-        if fixedEnd and not seen[fixedEnd] then place(fixedEnd, #built + 1) end
-        if not usable(built) then return nil end
-        return built
-    end
-
-    local function zoneSweep()
-        if type(group) ~= "table" then return nil end
-        local built, seen = {}, {}
-        local from = 0
-        if first then
-            built[1], seen[first], from = first, true, first
-        end
-        if fixedEnd then seen[fixedEnd] = true end
-        local guard = 0
-        while #built < count - endLock and guard < count * 2 do
-            guard = guard + 1
-            breathe()
-            local pool = {}
-            for node = 1, count do
-                if not seen[node] and ready(node, seen) then pool[#pool + 1] = node end
-            end
-            if #pool == 0 then
-                for node = 1, count do
-                    if not seen[node] then
-                        built[#built + 1] = node
-                        seen[node] = true
-                        from = node
-                        break
-                    end
-                end
-            else
-                local function cheapest(zone, restricted)
-                    local pick, pickCost
-                    for _, node in ipairs(pool) do
-                        if not seen[node] and (zone == nil or group[node] == zone) and ready(node, seen) then
-                            if not restricted or linked(from, node) then
-                                local value = legCost(from, node)
-                                if not pick or value < pickCost or (value == pickCost and node < pick) then
-                                    pick, pickCost = node, value
-                                end
-                            end
-                        end
-                    end
-                    return pick
-                end
-                local door = cheapest(nil, true) or cheapest(nil, false)
-                if not door then break end
-                local zone = group[door]
-                local function take(restricted)
-                    local pick = cheapest(zone, restricted)
-                    if not pick then return false end
-                    built[#built + 1] = pick
-                    seen[pick] = true
-                    from = pick
-                    return true
-                end
-                if not take(true) and not take(false) then
-                    built[#built + 1] = door
-                    seen[door] = true
-                    from = door
-                else
-                    while take(true) or take(false) do end
-                end
-            end
-        end
-        if fixedEnd then built[#built + 1] = fixedEnd end
-        if not usable(built) then return nil end
-        return built
-    end
-
-    -- A move changes a few legs only. That difference sorts out the moves that
-    -- cannot win. The rest are still summed in full, so rounding never picks
-    -- another order than the full sum would.
-    local function slack(base)
-        return math.abs(base) * 1e-9 + 1e-6
-    end
-
-    local function shortReverse(list)
-        local span = 5
-        local bestGain, bestOrder
-        local base = total(list)
-        local margin = slack(base)
-        local sound = legal(list)
-        local endAt = #list - endLock
-        for i = locked + 1, endAt - 1 do
-            breathe()
-            local windowEnd = i + span - 1
-            if windowEnd > endAt then windowEnd = endAt end
-            local before, head = list[i - 1] or 0, list[i]
-            local clash = false
-            for j = i + 1, windowEnd do
-                local tail, after = list[j], list[j + 1]
-                if sound then
-                    local wants = predSet[tail]
-                    for at = i, j - 1 do
-                        if wants[list[at]] then
-                            clash = true
-                            break
-                        end
-                    end
-                    -- A wider window still turns this pair around.
-                    if clash then break end
-                end
-                if (not member or linked(before, tail)) and (not after or not member or linked(head, after)) then
-                    local candidate
-                    local fits = true
-                    if not sound then
-                        candidate = copied(list)
-                        for at = i, j do candidate[at] = list[j - (at - i)] end
-                        fits = legal(candidate)
-                    end
-                    if fits then
-                        local change = legCost(before, tail) - legCost(before, head)
-                        for at = j, i + 1, -1 do
-                            change = change + legCost(list[at], list[at - 1]) - legCost(list[at - 1], list[at])
-                        end
-                        if after then change = change + legCost(head, after) - legCost(tail, after) end
-                        if -change + margin > (bestGain or 0) then
-                            if not candidate then
-                                candidate = copied(list)
-                                for at = i, j do candidate[at] = list[j - (at - i)] end
-                            end
-                            local gain = base - total(candidate)
-                            if gain > (bestGain or 0) then bestGain, bestOrder = gain, candidate end
-                        end
-                    end
-                end
-            end
-        end
-        return bestOrder
-    end
-
-    local function relocate(list)
-        local base = total(list)
-        local margin = slack(base)
-        local sound = legal(list)
-        local size = #list
-        local bestGain, bestOrder
-        local endAt = size - endLock
-        local spot = {}
-        for at = 1, size do spot[list[at]] = at end
-        for length = 1, 3 do
-            for i = locked + 1, endAt - length + 1 do
-                breathe()
-                local j = i + length - 1
-                local shrunk = {}
-                for index = 1, i - 1 do shrunk[index] = list[index] end
-                for index = j + 1, size do shrunk[index - length] = list[index] end
-                local head, tail = list[i], list[j]
-                local before = list[i - 1] or 0
-                local after = list[j + 1]
-                local bridge = not after or not member or linked(before, after)
-                -- The block may not move ahead of a step it waits for, nor
-                -- behind a step that waits for it.
-                local lowest, highest = locked + 1, size - length + 1 - endLock
-                if sound then
-                    for at = i, j do
-                        for _, pred in ipairs(preds[list[at]]) do
-                            local where = spot[pred]
-                            if where < i and where + 1 > lowest then lowest = where + 1 end
-                        end
-                    end
-                    for at = i, #shrunk do
-                        local wants = predSet[shrunk[at]]
-                        local waiting = false
-                        for index = i, j do
-                            if wants[list[index]] then waiting = true break end
-                        end
-                        if waiting then
-                            if at < highest then highest = at end
-                            break
-                        end
-                    end
-                end
-                if bridge then
-                    for at = lowest, highest do
-                        if at ~= i then
-                            local left = at == 1 and 0 or shrunk[at - 1]
-                            local right = shrunk[at]
-                            if (not member or linked(left, head)) and (not right or not member or linked(tail, right)) then
-                                local function build()
-                                    local candidate = {}
-                                    for index = 1, at - 1 do candidate[index] = shrunk[index] end
-                                    for index = 0, length - 1 do candidate[at + index] = list[i + index] end
-                                    for index = at, #shrunk do candidate[index + length] = shrunk[index] end
-                                    return candidate
-                                end
-                                local candidate = not sound and build() or nil
-                                if sound or legal(candidate) then
-                                    local change
-                                    if at < i then
-                                        change = legCost(left, head) - legCost(left, right) + legCost(tail, right)
-                                        if after then change = change + legCost(before, after) - legCost(tail, after) end
-                                        change = change - legCost(before, head)
-                                    else
-                                        change = legCost(before, after) - legCost(before, head) - legCost(tail, after)
-                                            + legCost(left, head)
-                                        if right then change = change + legCost(tail, right) - legCost(left, right) end
-                                    end
-                                    if -change + margin > (bestGain or 0) then
-                                        candidate = candidate or build()
-                                        local gain = base - total(candidate)
-                                        if gain > (bestGain or 0) then bestGain, bestOrder = gain, candidate end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        return bestOrder
-    end
-
-    local function polish(list)
-        local current = copied(list)
-        local moves = 0
-        while current and moves < 28 do
-            breathe()
-            local improved = shortReverse(current) or relocate(current)
+            local improved = improve(order, locked)
             if not improved then break end
-            current = improved
-            moves = moves + 1
+            order = improved
         end
-        return current
     end
-
-    local function kick(list, salt)
-        local current = copied(list)
-        local moved = 0
-        local guard = 0
-        while moved < 3 and guard < count * 2 do
-            guard = guard + 1
-            local span = count - locked - endLock
-            if span < 1 then break end
-            local pos = locked + 1 + (salt * 13 + guard * 5) % span
-            if pos > count - endLock then pos = count - endLock end
-            local shrunk = {}
-            for index = 1, count do
-                if index ~= pos then shrunk[#shrunk + 1] = current[index] end
-            end
-            local room = #shrunk - locked - endLock
-            if room < 1 then room = 1 end
-            local dest = locked + 1 + (salt * 3 + pos * 7) % room
-            if dest > #shrunk + 1 - endLock then dest = #shrunk + 1 - endLock end
-            local node = current[pos]
-            local candidate = {}
-            local cursor = 0
-            for index = 1, dest - 1 do
-                cursor = cursor + 1
-                candidate[cursor] = shrunk[index]
-            end
-            cursor = cursor + 1
-            candidate[cursor] = node
-            for index = dest, #shrunk do
-                cursor = cursor + 1
-                candidate[cursor] = shrunk[index]
-            end
-            if usable(candidate) then
-                current = candidate
-                moved = moved + 1
-            end
-        end
-        return current
-    end
-
-    local best = keep(nil, order)
-    breathe()
-    best = keep(best, polish(order))
-    local seeded = insertion()
-    if seeded then best = keep(best, polish(seeded)) end
-    breathe()
-    local swept = zoneSweep()
-    if swept then best = keep(best, polish(swept)) end
-    local idle = 0
-    for salt = 1, 8 do
-        if idle >= 4 then break end
-        breathe()
-        local shaken = polish(kick(best or order, salt))
-        local before = best and total(best) or math.huge
-        best = keep(best, shaken)
-        if best and total(best) < before then idle = 0 else idle = idle + 1 end
-    end
-    return best or order or {}
+    return order or {}
 end
 
 -- Same farm: shared mobs, or camp points close enough to be one stop.
@@ -2054,7 +1596,9 @@ end
 local function campPoints(stop)
     if type(stop) ~= "table" then return nil end
     if type(stop.places) == "table" and stop.places[1] ~= nil then return stop.places end
-    if hasPoint(stop) then return { stop } end
+    -- The pin wanders over the spawns. The quest's own point does not, so the
+    -- same quests share a camp on every rebuild.
+    if hasPoint(stop) then return { stop.home or stop } end
     return nil
 end
 
@@ -2160,6 +1704,8 @@ local function holdSharedCamps(geo, blockers)
     end
 end
 
+ns.HoldSharedCamps = holdSharedCamps
+
 -- A wide farm can finish away from a fixed objective that sits on one of its
 -- spawns. Pull that farm onto the fixed point so both happen in one visit.
 -- Camp means stay out of this: the southern raptor camp sits several points
@@ -2244,8 +1790,8 @@ local function bundleCoveredFarms(pool, pinKey)
                 farm.areaId = anchor.areaId
                 farm.x = anchor.x
                 farm.y = anchor.y
-                -- One remaining place keeps ChoosePlaces from moving the farm off the partner.
-                farm.places = nil
+                -- One remaining place keeps the search from moving the farm off the partner.
+                farm.places = { { areaId = anchor.areaId, x = anchor.x, y = anchor.y } }
             end
         end
     end
@@ -2254,7 +1800,7 @@ end
 -- Shortest travel order that still turns a quest in after its objectives and
 -- accepts a follow-up before that follow-up's own steps. Steps without a point
 -- stay attached to their quest and do not pull the tour.
-function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
+function ns.OrderStops(stops, _, player, cost, pinKey, raw, lockEnd)
     player = player or {}
     cost = cost or function(fromStop, toStop)
         return ns.CheapTravel(player, fromStop and ns.LeavePoint(fromStop) or fromStop, toStop)
@@ -2262,13 +1808,13 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     if not raw then
         stops = ns.MergeLevelGates(stops)
         local free, parked, aside = ns.SplitHeld(stops)
-        local ordered = ns.OrderStops(free, nil, player, cost, pinKey, thorough, true, true)
+        local ordered = ns.OrderStops(free, nil, player, cost, pinKey, true, true)
         if type(ordered) ~= "table" then ordered = {} end
         if type(ns.GuideEnd) == "function" then
             ns.PlaceGuideEnd(ordered, ns.GuideEnd())
         end
         if #parked > 0 then
-            local tailOrder = ns.OrderStops(parked, nil, player, cost, nil, false, true)
+            local tailOrder = ns.OrderStops(parked, nil, player, cost, nil, true)
             if type(tailOrder) == "table" then
                 for _, stop in ipairs(tailOrder) do
                     stop.parked = true
@@ -2371,77 +1917,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
         return cost(origin and ns.LeavePoint(origin) or origin, geo[to])
     end
 
-    local search
-    if thorough and #geo > 1 then
-        local group = {}
-        for index, stop in ipairs(geo) do group[index] = stop.areaId or 0 end
-        local neighbors
-        if #geo > NEIGHBOR_CUTOFF and ns.TourNeighbors then
-            local worlds, ranked = {}, true
-            local function remember(index, spot)
-                if not hasPoint(spot) or type(C_Map) ~= "table" or type(C_Map.GetWorldPosFromMapPos) ~= "function" then
-                    ranked = false
-                    return
-                end
-                if type(CreateVector2D) ~= "function" or type(ns.UiMap) ~= "function" or type(ns.MapFraction) ~= "function" then
-                    ranked = false
-                    return
-                end
-                local map = ns.UiMap(spot.areaId)
-                local x, y = ns.MapFraction(spot.x), ns.MapFraction(spot.y)
-                if type(map) ~= "number" or not x or not y then
-                    ranked = false
-                    return
-                end
-                local ok, continent, world = pcall(C_Map.GetWorldPosFromMapPos, map, CreateVector2D(x, y))
-                if not ok or type(continent) ~= "number" or type(world) ~= "table" or type(world.GetXY) ~= "function" then
-                    ranked = false
-                    return
-                end
-                local wx, wy = world:GetXY()
-                if type(wx) ~= "number" or type(wy) ~= "number" then
-                    ranked = false
-                    return
-                end
-                worlds[index] = { map = continent, x = wx, y = wy }
-            end
-            remember(0, player)
-            for index, stop in ipairs(geo) do
-                if not ranked then break end
-                remember(index, stop)
-            end
-            local function zoneOf(index)
-                if index == 0 then return player and player.areaId or 0 end
-                return group[index]
-            end
-            local function rank(from, to)
-                if ranked then
-                    local left, right = worlds[from], worlds[to]
-                    if left and right and left.map == right.map then
-                        local dx, dy = left.x - right.x, left.y - right.y
-                        return dx * dx + dy * dy
-                    end
-                    return 1e12 + to
-                end
-                local left = from == 0 and player or geo[from]
-                local right = geo[to]
-                if type(left) == "table" and type(right) == "table"
-                    and left.areaId and left.areaId == right.areaId
-                    and type(left.x) == "number" and type(right.x) == "number" then
-                    local dx, dy = left.x - right.x, left.y - right.y
-                    return dx * dx + dy * dy
-                end
-                return FAR_ZONE + (type(right) == "table" and right.areaId or 0) * 1000 + to
-            end
-            neighbors = ns.TourNeighbors(#geo, zoneOf, rank)
-        end
-        search = { thorough = true, group = group, neighbors = neighbors }
-    end
-    if fixedEnd then
-        search = search or {}
-        search.last = fixedEnd
-    end
-
+    local search = fixedEnd and { last = fixedEnd } or nil
     local indexes = ns.TourOrder(#geo, indexCost, ready, first, search)
     local geoOrder = {}
     for _, index in ipairs(indexes) do geoOrder[#geoOrder + 1] = geo[index] end
@@ -2474,109 +1950,6 @@ function ns.OrderStops(stops, _, player, cost, pinKey, thorough, raw, lockEnd)
     end
     for _, stop in ipairs(tail) do result[#result + 1] = stop end
     return result
-end
-
--- For one fixed step order, pick each objective's camp so the travel sum is
--- smallest. The incoming and outgoing leg both count, so a farther camp can
--- win when it sits on the way. A pinned step keeps the point it was pinned on.
--- Returns true when a step moved.
-function ns.ChoosePlaces(steps, player, cost, pinKey)
-    if type(steps) ~= "table" or type(cost) ~= "function" then return false end
-    local pending = false
-    for _, stop in ipairs(steps) do
-        if not stop.skipped and not stop.parked and not stop.aside
-            and type(stop.places) == "table" and #stop.places >= 2 then
-            if not (type(pinKey) == "string" and ns.StepKey(stop) == pinKey) then
-                pending = true
-                break
-            end
-        end
-    end
-    if not pending then return false end
-
-    -- Every mapped step is a link. A camp choice changes the next leg, so the
-    -- score is the whole chain, not the distance from the player.
-    local chain = {}
-    for _, stop in ipairs(steps) do
-        if not stop.skipped and not stop.parked and not stop.aside and hasPoint(stop) then
-            chain[#chain + 1] = stop
-        end
-    end
-    if #chain == 0 then return false end
-
-    local options = {}
-    for index, stop in ipairs(chain) do
-        local pinned = type(pinKey) == "string" and ns.StepKey(stop) == pinKey
-        local list = stop.places
-        if pinned or type(list) ~= "table" or #list < 2 then
-            options[index] = { { areaId = stop.areaId, x = stop.x, y = stop.y } }
-        else
-            options[index] = list
-        end
-    end
-
-    local huge = 1e15
-    local function leg(fromSpot, toSpot)
-        local value = cost(fromSpot, toSpot)
-        if type(value) ~= "number" then return huge end
-        return value
-    end
-
-    local current, previous = 0, nil
-    for _, stop in ipairs(chain) do
-        current = current + leg(previous, stop)
-        previous = stop
-    end
-
-    local bestCost, cameFrom = {}, {}
-    for index = 1, #chain do
-        bestCost[index] = {}
-        cameFrom[index] = {}
-        local places = options[index]
-        for placeIndex = 1, #places do
-            local best, fromIndex = huge, nil
-            if index == 1 then
-                best = leg(nil, places[placeIndex])
-            else
-                local previousPlaces = options[index - 1]
-                for previousIndex = 1, #previousPlaces do
-                    local total = bestCost[index - 1][previousIndex] + leg(previousPlaces[previousIndex], places[placeIndex])
-                    if total < best then best, fromIndex = total, previousIndex end
-                end
-            end
-            bestCost[index][placeIndex] = best
-            cameFrom[index][placeIndex] = fromIndex
-        end
-    end
-
-    local last = #chain
-    local chosen, chosenCost = 1, bestCost[last][1] or huge
-    for placeIndex = 2, #options[last] do
-        local total = bestCost[last][placeIndex]
-        if total < chosenCost then chosen, chosenCost = placeIndex, total end
-    end
-    if chosenCost >= current then return false end
-
-    local changed = false
-    for index = last, 1, -1 do
-        local place = options[index][chosen]
-        local stop = chain[index]
-        if place and (stop.areaId ~= place.areaId or stop.x ~= place.x or stop.y ~= place.y) then
-            stop.areaId = place.areaId
-            stop.x = place.x
-            stop.y = place.y
-            changed = true
-        end
-        if place and stop.visitKey == "auction" and type(ns.ZoneName) == "function" then
-            local zone = ns.ZoneName(stop.areaId)
-            if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then
-                stop.text = zone
-                stop.stepKey = nil
-            end
-        end
-        chosen = cameFrom[index][chosen]
-    end
-    return changed
 end
 
 function ns.QuestView(rows)
@@ -2990,6 +2363,7 @@ function ns.ApplyTour(plan, ordered, epoch)
         if not seen[stop] then nextSteps[#nextSteps + 1] = stop end
     end
     plan.steps = ns.ApplySkips(nextSteps)
+    ns.RememberRoute(plan.steps)
     ns.NoteQuestLog(plan)
     ns.windowStart = ns.OpenIndex(plan.steps)
     ns.tourPending = false
@@ -3007,8 +2381,8 @@ function ns.ApplyTour(plan, ordered, epoch)
 end
 
 -- A few uncached Shortest Path estimates per frame. One cold estimate is a couple of
--- milliseconds, so the search stays inside a short frame budget and still finishes
--- a 40-80 step log in roughly ten to twenty seconds.
+-- milliseconds, so the search stays inside a short frame budget. The estimates take
+-- most of the time, and the pairs already asked make the next search much shorter.
 function ns.ScheduleTour(plan, player, pinKey)
     ns.tourEpoch = (ns.tourEpoch or 0) + 1
     local epoch = ns.tourEpoch
@@ -3041,12 +2415,10 @@ function ns.ScheduleTour(plan, player, pinKey)
     -- Cap misses stay out of the saved cache. A later tour can still ask those pairs.
     local capped = {}
     -- Past this, new pairs are treated as unreachable so a huge log still returns
-    -- the best complete tour found so far instead of running on. The cap is the
-    -- asks of one pass. A second pass, after a camp moves, gets its own cap and
-    -- reuses pairs whose coordinates did not change. Saved pairs survive the next tour.
-    local ASK_CAP = 5000
-    ns.tourAskCap = ASK_CAP
-    ns.tourPassAsked = 0
+    -- the best complete tour found so far instead of running on. Saved pairs survive
+    -- the next tour.
+    local ASK_CAP = 30000
+    ns.tourProgress = 0
     local asked = 0
     local function spotKey(spot)
         if type(spot) ~= "table" then
@@ -3071,7 +2443,6 @@ function ns.ScheduleTour(plan, player, pinKey)
                 return UNREACHABLE
             end
             asked = asked + 1
-            ns.tourPassAsked = asked
             local passing
             cached, passing = coroutine.yield("need", fromStop, toStop)
             if passing then capped[key] = cached else cache[key] = cached end
@@ -3090,32 +2461,9 @@ function ns.ScheduleTour(plan, player, pinKey)
     end
 
     local worker = coroutine.create(function()
-        local ordered = steps
-        if mappable >= 2 then
-            ordered = ns.OrderStops(steps, nil, player, yieldingCost, pinKey, true)
-        end
-        if type(ordered) ~= "table" then ordered = steps end
-        asked = 0
-        ns.tourPassAsked = 0
-        local moved = ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
-        if ns.PlaceHiddenTours(ordered, player) then moved = true end
-        if moved and mappable >= 2 then
-            asked = 0
-            ns.tourPassAsked = 0
-            local again = ns.OrderStops(ordered, nil, player, yieldingCost, pinKey, true)
-            if type(again) == "table" then ordered = again end
-            asked = 0
-            ns.tourPassAsked = 0
-            ns.ChoosePlaces(ordered, player, yieldingCost, pinKey)
-            ns.PlaceHiddenTours(ordered, player)
-        end
-        for _, stop in ipairs(ordered) do
-            if type(stop) == "table" and stop.kind == "objective" and not (ns.StepDungeon and ns.StepDungeon(stop)) then
-                ns.MeasureHidden(stop, yieldingCost)
-            end
-        end
-        ns.StampTravel(ordered, player, yieldingCost)
-        return ordered
+        local list = {}
+        for index, stop in ipairs(steps) do list[index] = stop end
+        return ns.FindRoute(list, player, yieldingCost, pinKey)
     end)
 
     -- Combat and loading pass. Any other answer without a time is final for this tour.
@@ -3172,7 +2520,7 @@ function ns.ScheduleTour(plan, player, pinKey)
             asks = asks + 1
             local spent = frameStart and (debugprofilestop() - frameStart) or (asks * 3)
             -- One cold estimate is a few milliseconds. Stop this frame before it adds up.
-            if asks >= 6 or spent >= 8 then
+            if asks >= 16 or spent >= 8 then
                 C_Timer.After(0, function() step(value, passing) end)
                 return
             end

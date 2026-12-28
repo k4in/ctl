@@ -1435,6 +1435,7 @@ function ns.Refresh(reasons)
     end)
 
     local rebuild = needsRebuild(reasons, accepts, rows)
+    local restartTour = false
     if not rebuild and ns.lastPlan and ns.DropFinishedSteps then
         local dropped = ns.DropFinishedSteps(ns.lastPlan, rows)
         if dropped == "aside" then
@@ -1443,10 +1444,15 @@ function ns.Refresh(reasons)
             if ns.CancelTour then ns.CancelTour() end
         elseif dropped then
             reasons.advance = true
+            restartTour = ns.tourPending
             if ns.CancelTour then ns.CancelTour() end
         end
         if ns.AdvanceObjectives and ns.AdvanceObjectives(ns.lastPlan, ns.PlayerLocation and ns.PlayerLocation()) then
             reasons.progress = true
+        end
+        -- The list lost a step while its route was still being worked out.
+        if restartTour and not rebuild and ns.ScheduleTour then
+            ns.ScheduleTour(ns.lastPlan, ns.PlayerLocation(), ns.GuideStart and ns.GuideStart() or nil)
         end
     end
     if rebuild then
@@ -1480,6 +1486,7 @@ function ns.Refresh(reasons)
         end
         pruneSkips(rows, plan)
         if ns.DropFinishedSteps then ns.DropFinishedSteps(plan, rows) end
+        if ns.RestoreRoute then plan.steps = ns.RestoreRoute(plan.steps, player, pin) end
         if type(pin) == "string" then
             local found = false
             for _, stop in ipairs(plan.steps or {}) do

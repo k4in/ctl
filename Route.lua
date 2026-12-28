@@ -1,0 +1,790 @@
+local _, ns = ...
+
+-- The route search. It works on the finished step list, with every dungeon run
+-- in place, so nothing has to be moved around once the travel time is settled.
+-- A unit is what one leg of travel leads to: a mapped step, or a dungeon run
+-- with everything done inside it.
+
+local UNREACHABLE = 1000000
+local YARDS_PER_SECOND = 7
+
+-- The guide keeps its order unless the new one saves more than this.
+local KEEP_SECONDS = 60
+local KEEP_SHARE = 0.01
+
+local function openStep(stop)
+    return type(stop) == "table" and not stop.skipped and not stop.parked and not stop.aside
+end
+
+local function worldSpot(spot)
+    if type(spot) ~= "table" or type(spot.x) ~= "number" or type(spot.y) ~= "number" then return nil end
+    if type(C_Map) ~= "table" or type(C_Map.GetWorldPosFromMapPos) ~= "function" then return nil end
+    if type(CreateVector2D) ~= "function" then return nil end
+    local map = ns.UiMap(spot.areaId)
+    local x, y = ns.MapFraction(spot.x), ns.MapFraction(spot.y)
+    if type(map) ~= "number" or not x or not y then return nil end
+    local ok, continent, world = pcall(C_Map.GetWorldPosFromMapPos, map, CreateVector2D(x, y))
+    if not ok or type(continent) ~= "number" or type(world) ~= "table" or type(world.GetXY) ~= "function" then
+        return nil
+    end
+    local wx, wy = world:GetXY()
+    if type(wx) ~= "number" or type(wy) ~= "number" then return nil end
+    return continent, wx, wy
+end
+
+-- Walking inside one farm, close enough to compare two camps of the same step.
+local function insideSeconds(probe)
+    local sum = type(probe.waitSeconds) == "number" and probe.waitSeconds or 0
+    local hidden = probe.hidden
+    if type(hidden) ~= "table" then return sum end
+    local continent, x, y
+    for _, point in ipairs(hidden) do
+        local nextContinent, nextX, nextY = worldSpot(point)
+        if continent and nextContinent == continent then
+            sum = sum + math.sqrt((nextX - x) ^ 2 + (nextY - y) ^ 2) / YARDS_PER_SECOND
+        end
+        continent, x, y = nextContinent, nextX, nextY
+    end
+    return sum
+end
+
+-- Every way to do one step: where it starts, where it ends, and the walk between.
+-- The spawn round is worked out on a stand-in, so the guide keeps its own points
+-- until the search is over.
+local function stepChoices(stop, pinned, player)
+    local choices, known = {}, {}
+    local function add(entry, exit, probe)
+        local key = string.format("%d:%.2f:%.2f:%d:%.2f:%.2f", entry.areaId, entry.x, entry.y,
+            exit.areaId, exit.x, exit.y)
+        if known[key] then return end
+        known[key] = true
+        choices[#choices + 1] = {
+            entry = entry,
+            exit = exit,
+            probe = probe,
+            seconds = probe and insideSeconds(probe) or 0,
+        }
+    end
+    local places = not pinned and type(stop.places) == "table" and stop.places[1] and stop.places or { stop }
+    for _, place in ipairs(places) do
+        if type(place.areaId) == "number" and type(place.x) == "number" and type(place.y) == "number" then
+            local spot = { areaId = place.areaId, x = place.x, y = place.y }
+            local probe = setmetatable({}, { __index = stop })
+            if stop.kind == "objective" then ns.HiddenTour(probe, pinned and player or spot) end
+            if rawget(probe, "hidden") then
+                add({ areaId = probe.areaId, x = probe.x, y = probe.y },
+                    { areaId = probe.exitAreaId, x = probe.exitX, y = probe.exitY }, probe)
+            else
+                add(spot, spot)
+            end
+        end
+    end
+    if not choices[1] then
+        local spot = { areaId = stop.areaId, x = stop.x, y = stop.y }
+        add(spot, spot)
+    end
+    return choices
+end
+
+-- Splits the step list into units, and works out which unit waits for which.
+local function readRoute(steps, player, pinKey, plain)
+    local open, rest = {}, {}
+    local closed = false
+    local count = 0
+    for _, stop in ipairs(steps) do
+        if openStep(stop) and not closed then
+            count = count + 1
+            open[count] = stop
+            if stop.guideEnd then closed = true end
+        else
+            rest[#rest + 1] = stop
+        end
+    end
+
+    local route = { units = {}, loose = {}, rest = rest, player = player }
+    local units, unitOf = route.units, {}
+    local here = type(ns.PlayerDungeon) == "function" and ns.PlayerDungeon() or nil
+    local run
+    for _, stop in ipairs(open) do
+        local dungeonId = stop.dungeonRun or stop.dungeonInside
+        if dungeonId then
+            if not run or run.dungeonId ~= dungeonId or stop.dungeonRun then
+                local door = stop.dungeonRun and stop or ns.DungeonDoor(dungeonId, player)
+                run = nil
+                if ns.HasTourPoint(door) then
+                    run = { stops = {}, dungeonId = dungeonId, lead = door }
+                    units[#units + 1] = run
+                end
+            end
+            if run then
+                run.stops[#run.stops + 1] = stop
+                unitOf[stop] = #units
+            else
+                route.loose[#route.loose + 1] = stop
+            end
+        else
+            run = nil
+            if ns.HasTourPoint(stop) then
+                units[#units + 1] = { stops = { stop }, lead = stop }
+                unitOf[stop] = #units
+            else
+                route.loose[#route.loose + 1] = stop
+            end
+        end
+    end
+    route.here = here
+    -- Inside a dungeon the map cannot place the character. The way out is the door.
+    if here then
+        local door = ns.DungeonDoor(here, player)
+        if ns.HasTourPoint(door) then route.player = door end
+    end
+
+    for index, unit in ipairs(units) do
+        for _, stop in ipairs(unit.stops) do
+            if type(pinKey) == "string" and ns.StepKey(stop) == pinKey then route.first = index end
+            if stop.guideEnd then route.last = index end
+        end
+    end
+    -- Whoever stands inside a dungeon finishes it before going anywhere else.
+    if not route.first and here then
+        for index, unit in ipairs(units) do
+            if unit.dungeonId == here then route.first = index break end
+        end
+    end
+    if route.first == route.last then route.first = nil end
+    for index, unit in ipairs(units) do
+        ns.TourPause()
+        if unit.dungeonId or plain then
+            local spot = { areaId = unit.lead.areaId, x = unit.lead.x, y = unit.lead.y }
+            unit.choices = { { entry = spot, exit = ns.LeavePoint(unit.lead) or spot, seconds = 0 } }
+        else
+            unit.choices = stepChoices(unit.lead, route.first == index, route.player)
+        end
+    end
+
+    -- A step without a map point passes its own waits on to whatever needs it.
+    local waits = ns.StepWaits(open)
+    route.waits = waits
+    local blockers = {}
+    for index, unit in ipairs(units) do
+        local list, seen, known = {}, {}, {}
+        local function follow(stop)
+            for _, earlier in ipairs(waits(stop)) do
+                if not seen[earlier] then
+                    seen[earlier] = true
+                    local other = unitOf[earlier]
+                    if not other then
+                        follow(earlier)
+                    elseif other ~= index and not known[other] then
+                        known[other] = true
+                        list[#list + 1] = other
+                    end
+                end
+            end
+        end
+        for _, stop in ipairs(unit.stops) do follow(stop) end
+        blockers[index] = list
+    end
+    -- One run covers every quest of its dungeon, so those are picked up first.
+    local inside = {}
+    for _, stop in ipairs(open) do
+        local dungeonId = ns.StepDungeon(stop)
+        if dungeonId and type(stop.questId) == "number" then inside[stop.questId] = dungeonId end
+    end
+    for index, unit in ipairs(units) do
+        if unit.dungeonId then
+            local known = {}
+            for _, other in ipairs(blockers[index]) do known[other] = true end
+            for earlier = 1, index - 1 do
+                local lead = units[earlier].lead
+                if lead.kind == "accept" and inside[lead.questId] == unit.dungeonId and not known[earlier] then
+                    blockers[index][#blockers[index] + 1] = earlier
+                end
+            end
+        end
+    end
+    local hard = {}
+    for index, list in ipairs(blockers) do
+        hard[index] = {}
+        for at, other in ipairs(list) do hard[index][at] = other end
+    end
+    local leads = {}
+    for index, unit in ipairs(units) do leads[index] = unit.lead end
+    ns.HoldSharedCamps(leads, blockers)
+    -- The step the player starts from comes as early as its own quest allows.
+    -- Everything it does not need waits for it, and no shared camp holds it back.
+    if route.first then
+        local needed = { [route.first] = true }
+        local queue = { route.first }
+        while queue[1] do
+            local index = table.remove(queue)
+            for _, other in ipairs(hard[index]) do
+                if not needed[other] then
+                    needed[other] = true
+                    queue[#queue + 1] = other
+                end
+            end
+        end
+        for index = 1, #units do
+            if needed[index] then
+                blockers[index] = hard[index]
+            else
+                blockers[index][#blockers[index] + 1] = route.first
+                hard[index][#hard[index] + 1] = route.first
+            end
+        end
+    end
+
+    -- The first list that respects every wait. A shared camp gives way when it
+    -- would close a circle, the quest order never does.
+    local function arrange(lists)
+        local order, placed = {}, {}
+        local function ready(index)
+            for _, other in ipairs(lists[index]) do
+                if not placed[other] then return false end
+            end
+            return true
+        end
+        local function take(index)
+            placed[index] = true
+            order[#order + 1] = index
+        end
+        local moved = true
+        while moved do
+            moved = false
+            for index = 1, #units do
+                if not placed[index] and index ~= route.last and ready(index) then
+                    take(index)
+                    moved = true
+                    break
+                end
+            end
+        end
+        if route.last and ready(route.last) then take(route.last) end
+        return #order == #units and order or nil
+    end
+    route.order = arrange(blockers)
+    if not route.order then
+        blockers = hard
+        route.order = arrange(blockers)
+    end
+    if not route.order then return nil end
+    route.blockers = blockers
+    route.waitsFor = {}
+    for index, list in ipairs(blockers) do
+        route.waitsFor[index] = {}
+        for _, other in ipairs(list) do route.waitsFor[index][other] = true end
+    end
+
+    -- How each unit changes the quest log.
+    local inLog = type(ns.planLogIds) == "table" and ns.planLogIds or {}
+    local accepts = {}
+    for _, stop in ipairs(open) do
+        if stop.kind == "accept" and not inLog[stop.questId] then accepts[stop.questId] = true end
+    end
+    local room = (ns.QUEST_LOG_LIMIT or 40) - (ns.planLogCount or 0)
+    local wanted = 0
+    route.gain, route.peak = {}, {}
+    for index, unit in ipairs(units) do
+        local gain, peak = 0, 0
+        for _, stop in ipairs(unit.stops) do
+            if stop.kind == "accept" and accepts[stop.questId] then
+                gain = gain + 1
+                wanted = wanted + 1
+                if gain > peak then peak = gain end
+            elseif stop.kind == "turnin" and (accepts[stop.questId] or inLog[stop.questId]) then
+                gain = gain - 1
+            end
+        end
+        route.gain[index], route.peak[index] = gain, peak
+    end
+    for _, stop in ipairs(route.loose) do
+        if stop.kind == "accept" and accepts[stop.questId] then
+            room = room - 1
+            wanted = wanted + 1
+        end
+    end
+    route.room = room
+    -- Most plans never come near the limit, and then the search need not look.
+    route.tight = wanted > 0 and room < wanted
+    return route
+end
+
+-- How far the order overfills the quest log, summed over the route.
+local function overfull(route, order)
+    local held, over = 0, 0
+    for _, index in ipairs(order) do
+        local top = held + route.peak[index] - route.room
+        if route.peak[index] > 0 and top > 0 then over = over + top end
+        held = held + route.gain[index]
+    end
+    return over
+end
+
+-- Travel between two chosen points. Each pair is asked once.
+local function legReader(route, cost)
+    local units, player = route.units, route.player
+    local spots, known = 0, {}
+    local function number(spot)
+        if not spot.slot then
+            local key = string.format("%d:%.3f:%.3f", spot.areaId, spot.x, spot.y)
+            if not known[key] then
+                spots = spots + 1
+                known[key] = spots
+            end
+            spot.slot = known[key]
+        end
+        return spot.slot
+    end
+    for _, unit in ipairs(units) do
+        for _, choice in ipairs(unit.choices) do
+            choice.from, choice.to = number(choice.exit), number(choice.entry)
+        end
+    end
+    local rows = {}
+    -- `left` and `right` are choices. No `left` is the character.
+    return function(left, right)
+        local from = left and left.from or 0
+        if from == right.to then return 0 end
+        local row = rows[from]
+        if not row then
+            row = {}
+            rows[from] = row
+        end
+        local value = row[right.to]
+        if not value then
+            value = cost(left and left.exit or player, right.entry)
+            if type(value) ~= "number" or value > UNREACHABLE then value = UNREACHABLE end
+            row[right.to] = value
+        end
+        return value
+    end
+end
+
+local function sumRoute(route, leg, order, pick)
+    local total, left = 0, nil
+    for _, index in ipairs(order) do
+        local right = route.units[index].choices[pick[index]]
+        total = total + leg(left, right) + right.seconds
+        left = right
+    end
+    return total
+end
+
+-- For a fixed order, the choice of camps with the smallest total.
+local function chooseCamps(route, leg, order)
+    local costs, from = {}, {}
+    local before, beforeChoices
+    for at, index in ipairs(order) do
+        local choices = route.units[index].choices
+        local now, back = {}, {}
+        for number, right in ipairs(choices) do
+            if not before then
+                now[number] = leg(nil, right) + right.seconds
+            else
+                local best, source
+                for other, left in ipairs(beforeChoices) do
+                    local value = before[other] + leg(left, right)
+                    if not best or value < best then best, source = value, other end
+                end
+                now[number], back[number] = best + right.seconds, source
+            end
+        end
+        costs[at], from[at] = now, back
+        before, beforeChoices = now, choices
+    end
+    local pick, best, number = {}, nil, 1
+    for other, value in ipairs(before or {}) do
+        if not best or value < best then best, number = value, other end
+    end
+    for at = #order, 1, -1 do
+        pick[order[at]] = number
+        number = from[at][number]
+    end
+    return pick, best or 0
+end
+
+-- Slots a unit into an order at the cheapest place its waits allow.
+local function insertUnit(route, leg, order, pick, index)
+    local lowest, highest = 1, #order + 1
+    if route.last and order[#order] == route.last then highest = #order end
+    for at, other in ipairs(order) do
+        if route.waitsFor[index][other] and at + 1 > lowest then lowest = at + 1 end
+        if route.waitsFor[other][index] and at < highest then highest = at end
+    end
+    if lowest > highest then return false end
+    local units = route.units
+    local bestAt, bestPick, bestCost
+    for at = lowest, highest do
+        local left = order[at - 1] and units[order[at - 1]].choices[pick[order[at - 1]]] or nil
+        local right = order[at] and units[order[at]].choices[pick[order[at]]] or nil
+        local gone = right and leg(left, right) or 0
+        for number, choice in ipairs(units[index].choices) do
+            local value = leg(left, choice) + choice.seconds + (right and leg(choice, right) or 0) - gone
+            if not bestCost or value < bestCost then bestAt, bestPick, bestCost = at, number, value end
+        end
+    end
+    table.insert(order, bestAt, index)
+    pick[index] = bestPick
+    return true
+end
+
+-- The order the guide had before, with new steps slotted in where they cost least.
+-- Nothing comes back when most of the guide is new.
+local function formerOrder(route, leg)
+    local memory = ns.routeMemory
+    if type(memory) ~= "table" or #route.units == 0 then return nil end
+    local known, fresh, rank, pick = {}, {}, {}, {}
+    for _, index in ipairs(route.order) do
+        local unit = route.units[index]
+        for _, stop in ipairs(unit.stops) do
+            local entry = memory[ns.StepKey(stop)]
+            if entry and (not rank[index] or entry.rank < rank[index]) then rank[index] = entry.rank end
+        end
+        pick[index] = 1
+        if index == route.last then
+            rank[index] = math.huge
+        end
+        if rank[index] then known[#known + 1] = index else fresh[#fresh + 1] = index end
+    end
+    if #known * 2 < #route.units then return nil end
+    table.sort(known, function(a, b)
+        if rank[a] ~= rank[b] then return rank[a] < rank[b] end
+        return a < b
+    end)
+    -- A remembered order can be older than a new wait. Such a unit moves back.
+    local order, placed, isFresh = {}, {}, {}
+    for _, index in ipairs(fresh) do isFresh[index] = true end
+    local moved = true
+    while moved do
+        moved = false
+        for _, index in ipairs(known) do
+            if not placed[index] then
+                local ready = true
+                for _, other in ipairs(route.blockers[index]) do
+                    if not placed[other] and not isFresh[other] then ready = false break end
+                end
+                if ready then
+                    placed[index] = true
+                    order[#order + 1] = index
+                    moved = true
+                    break
+                end
+            end
+        end
+    end
+    if #order ~= #known then return nil end
+    for _, index in ipairs(fresh) do
+        if not insertUnit(route, leg, order, pick, index) then return nil end
+    end
+    if route.tight and overfull(route, order) > overfull(route, route.order) then return nil end
+    return order
+end
+
+-- Simulated annealing. It moves short runs of units, turns them around, and swaps
+-- camps. Early on it accepts a longer route now and then, which is how it leaves
+-- an order that no single move can improve. The same input gives the same route.
+local function anneal(route, leg, order, pick, rounds, heat, seed)
+    local units, waitsFor = route.units, route.waitsFor
+    local size = #order
+    local low, high = 1, route.last and size - 1 or size
+    local span = high - low + 1
+    local current, camps = {}, {}
+    for at = 1, size do current[at] = order[at] end
+    for index = 1, #units do camps[index] = pick[index] end
+    if span < 1 then return current, camps, sumRoute(route, leg, current, camps) end
+    local movable = {}
+    for index, unit in ipairs(units) do
+        if #unit.choices > 1 then movable[#movable + 1] = index end
+    end
+    local function random()
+        seed = (seed * 16807) % 2147483647
+        return seed / 2147483647
+    end
+    local total = sumRoute(route, leg, current, camps)
+    local best, bestOrder, bestCamps = total, {}, {}
+    local function remember()
+        best = total
+        for at = 1, size do bestOrder[at] = current[at] end
+        for index = 1, #units do bestCamps[index] = camps[index] end
+    end
+    remember()
+    local over = route.tight and overfull(route, current) or 0
+    local cooling = (0.5 / heat) ^ (1 / rounds)
+    local trial = {}
+    local exp, floor = math.exp, math.floor
+
+    local function swapCamp()
+        local index = movable[floor(random() * #movable) + 1]
+        local at
+        for spot = 1, size do
+            if current[spot] == index then at = spot break end
+        end
+        local choices = units[index].choices
+        local old = camps[index]
+        local new = floor(random() * (#choices - 1)) + 1
+        if new >= old then new = new + 1 end
+        local left = at > 1 and units[current[at - 1]].choices[camps[current[at - 1]]] or nil
+        local right = at < size and units[current[at + 1]].choices[camps[current[at + 1]]] or nil
+        local change = leg(left, choices[new]) + choices[new].seconds - leg(left, choices[old]) - choices[old].seconds
+        if right then change = change + leg(choices[new], right) - leg(choices[old], right) end
+        if change <= 0 or random() < exp(-change / heat) then
+            camps[index] = new
+            total = total + change
+        end
+    end
+
+    local function moveBlock()
+        local length = floor(random() * (random() < 0.3 and 12 or 3)) + 1
+        if length > span then return end
+        local from = low + floor(random() * (span - length + 1))
+        local to = low + floor(random() * (span - length + 1))
+        local turned = length > 1 and random() < 0.25
+        if from == to and not turned then return end
+        local stop = from + length - 1
+        local head, tail = current[from], current[stop]
+        if turned then head, tail = tail, head end
+        local headChoice, tailChoice = units[head].choices[camps[head]], units[tail].choices[camps[tail]]
+        local function choiceAt(at)
+            local index = current[at]
+            return index and units[index].choices[camps[index]] or nil
+        end
+        local change
+        local before, after = choiceAt(from - 1), choiceAt(stop + 1)
+        local oldHead, oldTail = choiceAt(from), choiceAt(stop)
+        if from == to then
+            change = leg(before, headChoice) - leg(before, oldHead)
+            if after then change = change + leg(tailChoice, after) - leg(oldTail, after) end
+        else
+            local left, right
+            if to < from then left, right = choiceAt(to - 1), choiceAt(to)
+            else left, right = choiceAt(to + length - 1), choiceAt(to + length) end
+            change = leg(left, headChoice) - leg(before, oldHead)
+            if after then change = change + leg(before, after) - leg(oldTail, after) end
+            if right then change = change + leg(tailChoice, right) - leg(left, right) end
+        end
+        if turned then
+            for at = from, stop - 1 do
+                local one, two = choiceAt(at), choiceAt(at + 1)
+                change = change + leg(two, one) - leg(one, two)
+            end
+        end
+        if change > 0 and random() >= exp(-change / heat) then return end
+
+        -- Only the units that trade places can break a wait.
+        if to < from then
+            for at = to, from - 1 do
+                local passed = current[at]
+                for inner = from, stop do
+                    if waitsFor[current[inner]][passed] then return end
+                end
+            end
+        elseif to > from then
+            for at = stop + 1, to + length - 1 do
+                local wants = waitsFor[current[at]]
+                for inner = from, stop do
+                    if wants[current[inner]] then return end
+                end
+            end
+        end
+        if turned then
+            for at = from, stop - 1 do
+                for later = at + 1, stop do
+                    if waitsFor[current[later]][current[at]] then return end
+                end
+            end
+        end
+
+        local first, last = from < to and from or to, (from > to and from or to) + length - 1
+        for offset = 0, length - 1 do
+            trial[to + offset] = turned and current[stop - offset] or current[from + offset]
+        end
+        if to < from then
+            for at = to, from - 1 do trial[at + length] = current[at] end
+        elseif to > from then
+            for at = stop + 1, to + length - 1 do trial[at - length] = current[at] end
+        end
+        if route.tight then
+            for at = 1, first - 1 do trial[at] = current[at] end
+            for at = last + 1, size do trial[at] = current[at] end
+            local filled = overfull(route, trial)
+            if filled > over then return end
+            over = filled
+        end
+        for at = first, last do current[at] = trial[at] end
+        total = total + change
+    end
+
+    for round = 1, rounds do
+        if round % 100 == 0 then
+            ns.TourPause()
+            if route.report then route.report(100) end
+        end
+        if #movable > 0 and random() < 0.15 then swapCamp() else moveBlock() end
+        if total < best - 0.001 then remember() end
+        heat = heat * cooling
+    end
+    return bestOrder, bestCamps, best
+end
+
+-- Writes the order back as a step list. Steps without a map point come right
+-- before the first step that waits for them.
+local function writeRoute(route, order)
+    local result, placed = {}, {}
+    local isLoose = {}
+    for _, stop in ipairs(route.loose) do isLoose[stop] = true end
+    local function emit(stop)
+        if placed[stop] then return end
+        placed[stop] = true
+        for _, earlier in ipairs(route.waits(stop)) do
+            if isLoose[earlier] then emit(earlier) end
+        end
+        result[#result + 1] = stop
+    end
+    -- An instance without a door on the map, such as a battleground: what can be
+    -- done in there comes first while the character is inside.
+    if route.here then
+        for _, stop in ipairs(route.loose) do
+            if stop.dungeonInside == route.here then
+                local free = true
+                for _, earlier in ipairs(route.waits(stop)) do
+                    if not placed[earlier] then free = false break end
+                end
+                if free then emit(stop) end
+            end
+        end
+    end
+    for _, index in ipairs(order) do
+        local unit = route.units[index]
+        for _, stop in ipairs(unit.stops) do
+            for _, earlier in ipairs(route.waits(stop)) do
+                if isLoose[earlier] then emit(earlier) end
+            end
+        end
+        for _, stop in ipairs(unit.stops) do emit(stop) end
+    end
+    for _, stop in ipairs(route.loose) do emit(stop) end
+    for _, stop in ipairs(route.rest) do result[#result + 1] = stop end
+    return result
+end
+
+local PROBE_FIELDS = {
+    "areaId", "x", "y", "sourceName", "hidden", "waitSeconds", "exitAreaId", "exitX", "exitY", "internalSeconds",
+}
+
+local function applyChoice(stop, choice)
+    if choice.probe then
+        for _, field in ipairs(PROBE_FIELDS) do stop[field] = choice.probe[field] end
+        return
+    end
+    stop.areaId, stop.x, stop.y = choice.entry.areaId, choice.entry.x, choice.entry.y
+    if stop.visitKey == "auction" and ns.ZoneName then
+        local zone = ns.ZoneName(stop.areaId)
+        if type(zone) == "string" and zone ~= "" and zone ~= "No zone" then
+            stop.text = zone
+            stop.stepKey = nil
+        end
+    end
+end
+
+-- The best route found for this list. Runs inside the tour's coroutine, and only
+-- touches the steps once everything is settled.
+function ns.FindRoute(steps, player, cost, pinKey)
+    local route = readRoute(steps, player, pinKey)
+    if not route or #route.units == 0 then return steps end
+    local leg = legReader(route, cost)
+    local size = #route.units
+    local rounds = math.max(10000, size * 5000)
+    local passes = 6
+    local done, all = 0, rounds * (passes + 0.5)
+    route.report = function(count)
+        done = done + count
+        ns.tourProgress = math.min(0.99, done / all)
+    end
+
+    local former = formerOrder(route, leg)
+    local formerPick, formerTotal
+    if former then formerPick, formerTotal = chooseCamps(route, leg, former) end
+
+    local order = former or route.order
+    local pick, total = chooseCamps(route, leg, order)
+    if size > 1 then
+        local start, startPick = order, pick
+        local heat = 0
+        local left
+        for _, index in ipairs(start) do
+            local right = route.units[index].choices[startPick[index]]
+            heat = heat + math.min(leg(left, right), 1800)
+            left = right
+        end
+        heat = math.max(10, heat / size * 0.6)
+        local idle = 0
+        for pass = 1, passes do
+            if idle >= 3 then break end
+            local found = anneal(route, leg, start, startPick, rounds, heat, 7919 * pass)
+            local settled, settledTotal = chooseCamps(route, leg, found)
+            idle = idle + 1
+            if settledTotal < total - 0.001 then
+                order, pick, total, idle = found, settled, settledTotal, 0
+            end
+        end
+        -- A cool pass around the winner picks up what the hot ones left behind.
+        local found = anneal(route, leg, order, pick, math.floor(rounds / 2), math.max(5, heat * 0.1), 104729)
+        local settled, settledTotal = chooseCamps(route, leg, found)
+        if settledTotal < total - 0.001 then order, pick, total = found, settled, settledTotal end
+    end
+    if former and formerTotal <= total + math.max(KEEP_SECONDS, total * KEEP_SHARE) then
+        order, pick = former, formerPick
+    end
+
+    -- The walk inside each farm is measured now, while the guide still stands.
+    for index, unit in ipairs(route.units) do
+        local choice = unit.choices[pick[index]]
+        if choice.probe then ns.MeasureHidden(choice.probe, cost) end
+    end
+    local legs, left = {}, nil
+    for _, index in ipairs(order) do
+        local right = route.units[index].choices[pick[index]]
+        legs[index] = leg(left, right)
+        left = right
+    end
+    for index, unit in ipairs(route.units) do
+        if not unit.dungeonId then applyChoice(unit.lead, unit.choices[pick[index]]) end
+        for _, stop in ipairs(unit.stops) do stop.travelSeconds = nil end
+        if legs[index] < UNREACHABLE then unit.stops[1].travelSeconds = legs[index] end
+    end
+    return ns.PlaceDungeonRuns(writeRoute(route, order))
+end
+
+-- Remembers the finished order, so the next rebuild can start from it.
+function ns.RememberRoute(steps)
+    local memory = {}
+    for rank, stop in ipairs(steps or {}) do
+        if openStep(stop) then
+            local key = ns.StepKey(stop)
+            if not memory[key] then
+                memory[key] = { rank = rank, spot = { areaId = stop.areaId, x = stop.x, y = stop.y } }
+            end
+        end
+    end
+    ns.routeMemory = memory
+end
+
+-- A rebuild shows the former order right away. Otherwise the list would jump to a
+-- rough order and back again while the route is being worked out.
+function ns.RestoreRoute(steps, player, pinKey)
+    if type(ns.routeMemory) ~= "table" then return steps end
+    local route = readRoute(steps, player, pinKey, true)
+    if not route or #route.units < 2 then return steps end
+    local leg = legReader(route, function(from, to) return ns.CheapTravel(player, from, to) end)
+    local order = formerOrder(route, leg)
+    if not order then return steps end
+    for _, unit in ipairs(route.units) do
+        local stop = unit.lead
+        local entry = stop.kind == "objective" and ns.routeMemory[ns.StepKey(stop)]
+        if entry and type(entry.spot.x) == "number" then
+            ns.HiddenTour(stop, entry.spot)
+        end
+    end
+    return ns.PlaceDungeonRuns(writeRoute(route, order))
+end

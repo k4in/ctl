@@ -500,11 +500,8 @@ calcBar:SetScript("OnUpdate", function(_, elapsed)
         calcAngle = (calcAngle + (elapsed or 0) * 4) % (math.pi * 2)
         calcSpin:SetRotation(calcAngle)
     end
-    local asked = type(ns.tourPassAsked) == "number" and ns.tourPassAsked or 0
-    local cap = type(ns.tourAskCap) == "number" and ns.tourAskCap or 5000
-    if asked < 0 then asked = 0 end
-    if asked > cap then asked = cap end
-    local text = string.format("Calculating the route… %d / %d", asked, cap)
+    local done = type(ns.tourProgress) == "number" and ns.tourProgress or 0
+    local text = string.format("Calculating the route… %d%%", math.floor(done * 100))
     if calcLabel:GetText() ~= text then calcLabel:SetText(text) end
 end)
 
