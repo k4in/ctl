@@ -1636,7 +1636,7 @@ function ns.ToggleGuide()
 end
 
 local quests = chrome("ClearTheLogQuests", 560, 560, "posQuests", 0, -10, nil, {
-    minW = 460, minH = 360, sizeKey = "sizeQuests",
+    minW = 520, minH = 360, sizeKey = "sizeQuests",
 })
 quests.title:SetText("Plan Route")
 quests.subtitle:SetText("")
@@ -1853,7 +1853,8 @@ local layoutTabs
 local function showPlanPage(name, reread)
     planPage = name
     local log = name == "Log"
-    local catalog = name == "Quests"
+    local books = name == "Library Books (wip)"
+    local catalog = name == "Quests" or books
     local route = name == "Current Route"
     local utility = name == "Utility"
     local custom = name == "Custom"
@@ -1874,7 +1875,7 @@ local function showPlanPage(name, reread)
         if customY.ClearFocus then customY:ClearFocus() end
         if customDesc.ClearFocus then customDesc:ClearFocus() end
     end
-    if ns.SetCatalogShown then ns.SetCatalogShown(catalog) end
+    if ns.SetCatalogShown then ns.SetCatalogShown(catalog, books) end
     if catalog and ns.StartCatalog then ns.StartCatalog() end
     if name == "Log" then
         if ns.RenderQuests and (ns.lastPlan or ns.lastErr) then
@@ -2025,19 +2026,24 @@ local TAB_SHORT = {
     ["Current Route"] = { "Route", 64 },
     Log = { "Log", 44 },
     Quests = { "Quests", 70 },
+    ["Library Books (wip)"] = { "Books", 60 },
     Utility = { "Util", 52 },
     Custom = { "Custom", 70 },
 }
 
 layoutTabs = function()
     local width = quests:GetWidth() or 560
-    local compact = width < 520
     local x = 24
+    -- Only as many names are shortened as the window needs, from the left.
+    local need = 2 * x - 6
+    for _, button in ipairs(planTabButtons) do need = need + button.fullWidth + 6 end
     for _, button in ipairs(planTabButtons) do
         local active = button.page == planPage
         local short = TAB_SHORT[button.page]
-        local label = (compact and not active and short and short[1]) or button.page
-        local buttonWidth = (compact and not active and short and short[2]) or button.fullWidth
+        local compact = need > width and not active and short and short[2] < button.fullWidth
+        local label = compact and short[1] or button.page
+        local buttonWidth = compact and short[2] or button.fullWidth
+        need = need - button.fullWidth + buttonWidth
         button:SetText(label)
         button:SetWidth(buttonWidth)
         button:ClearAllPoints()
@@ -2050,6 +2056,7 @@ for _, tab in ipairs({
     { "Current Route", 124 },
     { "Log", 52 },
     { "Quests", 70 },
+    { "Library Books (wip)", 146 },
     { "Utility", 70 },
     { "Custom", 70 },
 }) do
@@ -3679,7 +3686,7 @@ quests.onPresent = function()
         if ns.lastPlan or ns.lastErr then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
     elseif planPage == "Current Route" and ns.RenderRoute then
         ns.RenderRoute(ns.lastPlan, ns.lastErr)
-    elseif planPage == "Quests" and ns.RenderCatalog then
+    elseif (planPage == "Quests" or planPage == "Library Books (wip)") and ns.RenderCatalog then
         ns.RenderCatalog()
     elseif planPage == "Utility" and ns.RenderUtility then
         ns.RenderUtility()
@@ -3692,7 +3699,7 @@ end
 questsButton:SetScript("OnClick", function()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end)
-bindTip(questsButton, "Plan Route", "Opens the plan. Current Route is what the guide is walking. Log is the quest log. Quests adds quests that are not in your log yet. Utility and Custom add visits.")
+bindTip(questsButton, "Plan Route", "Opens the plan. Current Route is what the guide is walking. Log is the quest log. Quests adds quests that are not in your log yet. Library Books lists the book quests. Utility and Custom add visits.")
 
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
@@ -3719,7 +3726,7 @@ function ns.Render(plan, err)
         ns.RenderQuests(plan, err)
     elseif planPage == "Current Route" then
         ns.RenderRoute(plan, err)
-    elseif planPage == "Quests" then
+    elseif planPage == "Quests" or planPage == "Library Books (wip)" then
         if ns.RenderCatalog then ns.RenderCatalog() end
     elseif planPage == "Utility" then
         ns.RenderUtility()

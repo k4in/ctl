@@ -722,7 +722,7 @@ local function paint()
             text = "No quests in the guide."
         elseif query:match("%S") then
             text = "No quests match."
-        elseif ns.catalogThisZone then
+        elseif ns.catalogThisZone and not ns.catalogBooks then
             text = "No quests in this zone."
         else
             text = "No quests match."
@@ -930,7 +930,7 @@ local function paint()
 
     for index, group in ipairs(groups or {}) do
         if index > 1 then y = y + ZONE_GAP end
-        local opened = searching or openZones[group.name] == true
+        local opened = group.flat or searching or openZones[group.name] == true
         local visible, selected = groupStats(group)
         local current = type(place) == "table" and place.name == group.name
         local function fillHeader(header)
@@ -949,7 +949,9 @@ local function paint()
             end
             paintExpand(header.expand, opened)
         end
-        addLine(zoneHeader, "zone:" .. group.name, 0, ZONE_HEADER, fillHeader)
+        if not group.flat then
+            addLine(zoneHeader, "zone:" .. group.name, 0, ZONE_HEADER, fillHeader)
+        end
         local nested = group.groupOrder or {}
         if opened then
             for _, sub in ipairs(nested) do
@@ -1017,7 +1019,7 @@ local function paint()
         status:SetText("Reading quests… " .. progress .. "%")
     elseif ns.catalogReady then
         local text = string.format("%d quests  ·  %d in the guide", shown, picked)
-        if ns.catalogThisZone and type(place) == "table" and type(place.name) == "string" then
+        if ns.catalogThisZone and not ns.catalogBooks and type(place) == "table" and type(place.name) == "string" then
             text = place.name .. "  ·  " .. text
         end
         status:SetText(text)
@@ -1039,11 +1041,35 @@ function ns.RenderCatalog()
 end
 ns.RenderCatalog = ns.Guarded(ns.RenderCatalog, function() silent = false end)
 
-function ns.SetCatalogShown(shown)
+-- The Quests tab and the Library Books tab share this page. Each keeps its own
+-- search and scroll position.
+local otherPage = { text = "", scroll = 0 }
+
+local function swapPage(books)
+    if (ns.catalogBooks and true or false) == books then return end
+    local leaving = { text = search:GetText() or "", scroll = scroll:GetVerticalScroll() or 0 }
+    local entering = otherPage
+    otherPage = leaving
+    ns.catalogBooks = books
+    query = ns.SearchText(entering.text)
+    ns.catalogQuery = query
+    search:SetText(entering.text)
+    hideCheck:ClearAllPoints()
+    if books then
+        hideCheck:SetPoint("TOPLEFT", 24, -98)
+    else
+        hideCheck:SetPoint("LEFT", zoneLabel, "RIGHT", 16, 0)
+    end
+    -- The lines have to stand before the position can be restored.
+    ns.RenderCatalog()
+    scroll:SetVerticalScroll(math.min(entering.scroll, math.max(0, scroll.child:GetHeight() - (scroll:GetHeight() or 0))))
+end
+
+function ns.SetCatalogShown(shown, books)
     ns.catalogPageShown = shown and true or false
     search:SetShown(shown)
-    zoneCheck:SetShown(shown)
-    zoneLabel:SetShown(shown)
+    zoneCheck:SetShown(shown and not books)
+    zoneLabel:SetShown(shown and not books)
     hideCheck:SetShown(shown)
     hideLabel:SetShown(shown)
     guideCheck:SetShown(shown)
@@ -1052,6 +1078,7 @@ function ns.SetCatalogShown(shown)
     scroll:SetShown(shown)
     status:SetShown(shown)
     if shown then
+        swapPage(books and true or false)
         paintSearchHint()
     else
         searchHint:Hide()

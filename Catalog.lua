@@ -177,6 +177,21 @@ local function byGroupLevel(a, b)
     return a.name < b.name
 end
 
+-- The library book quests, one per book, and the quests that count them. QuestieDB
+-- has no mark for them. They are listed on their own tab instead of the Quests tab.
+local LIBRARY_QUESTS = {}
+for _, span in ipairs({
+    { 78124, 78124 }, { 78127, 78127 }, { 78142, 78143 }, { 78145, 78150 },
+    { 79091, 79097 }, { 79535, 79536 }, { 79947, 79953 }, { 81947, 81947 },
+    { 81949, 81949 }, { 81951, 81956 }, { 82208, 82208 }, { 84394, 84402 },
+}) do
+    for id = span[1], span[2] do LIBRARY_QUESTS[id] = true end
+end
+
+function ns.IsLibraryQuest(questId)
+    return LIBRARY_QUESTS[questId] == true
+end
+
 -- Zones first, by the lowest quest level. A subzone is a group inside its parent.
 -- Events sit under Special, classes and professions under Classes, everything else under Other.
 function ns.CatalogPlacement(zoneOrSort, dungeon)
@@ -992,8 +1007,10 @@ function ns.CatalogRows()
     local db = ns.CharDB()
     local hide = db.hideCompleted ~= false
     local query = ns.catalogQuery or ""
+    local books = ns.catalogBooks and true or false
     local playerArea = nil
-    if ns.catalogThisZone then
+    -- Every book belongs to the library's city, so the zone filter says nothing there.
+    if ns.catalogThisZone and not books then
         if type(ns.PlayerLocation) == "function" then
             local location = ns.PlayerLocation()
             if type(location) == "table" then playerArea = location.areaId end
@@ -1005,12 +1022,17 @@ function ns.CatalogRows()
     local live = type(ns.liveQuestIds) == "table" and ns.liveQuestIds or {}
     local rows = {}
     for _, record in ipairs(records) do
-        if record.rootId == record.id or record.rootId == nil then
+        if (record.rootId == record.id or record.rootId == nil) and ns.IsLibraryQuest(record.id) == books then
             local row = ns.CatalogChainRow(record, live, known, query, playerArea, hide)
             if row and (not ns.catalogInGuide or ns.CatalogRowIncluded(row)) then
                 rows[#rows + 1] = row
             end
         end
+    end
+    if books then
+        if #rows == 0 then return {} end
+        table.sort(rows, byQuest)
+        return { { name = "Library Books", flat = true, rows = rows, groupOrder = {} } }
     end
     return ns.CatalogGroups(rows)
 end
