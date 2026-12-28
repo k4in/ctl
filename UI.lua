@@ -865,7 +865,11 @@ local function stepRow(parent)
         elseif stop.kind == "level" and type(stop.questId) == "number" then
             GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
         end
-        GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
+        if stop.kind == "level" then
+            GameTooltip:AddLine("Leaves on its own at this level, or once no quest in the guide needs it.", 0.7, 0.7, 0.7, true)
+        else
+            GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
+        end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -1215,10 +1219,8 @@ currentCard.drop:SetScript("OnClick", function()
     if silent or not currentCard.stop or type(ns.DropQuestLine) ~= "function" then return end
     local stop = currentCard.stop
     local questId = stop.questId
-    if stop.kind == "level" and type(ns.LevelGateQuests) == "function" then
-        local ids = ns.LevelGateQuests(stop)
-        questId = #ids == 1 and ids[1] or nil
-    elseif stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
+    if stop.kind == "level" then return end
+    if stop.awaitAccept and type(stop.acceptId) == "number" and stop.acceptId > 0 then
         questId = stop.acceptId
     end
     if type(questId) == "number" and questId > 0 then ns.DropQuestLine(questId) end
@@ -1243,7 +1245,11 @@ currentCard:SetScript("OnEnter", function()
     if stop.kind ~= "visit" and (stop.kind ~= "level" or type(stop.questId) == "number") then
         GameTooltip:AddLine("Left click opens the quest in the quest log.", 0.7, 0.7, 0.7, true)
     end
-    GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
+    if stop.kind == "level" then
+        GameTooltip:AddLine("Leaves on its own at this level, or once no quest in the guide needs it.", 0.7, 0.7, 0.7, true)
+    else
+        GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
+    end
     GameTooltip:Show()
 end)
 currentCard:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1270,7 +1276,7 @@ local function paintCurrentCard(stop, index)
     currentCard.stop = stop
     currentCard.index = index
     currentCard:Show()
-    local showDrop = waitingToAccept(stop) or (stop.kind == "level" and type(stop.questId) == "number")
+    local showDrop = stop.kind ~= "level" and waitingToAccept(stop)
     local showAside = stop.kind == "objective" and not stop.skipped
     local marked = paintMark(currentCard, stop, true)
     local textLeft = marked and 40 or 12
@@ -1290,10 +1296,10 @@ local function paintCurrentCard(stop, index)
     captionButton(currentCard.action, stop.skipped and "Undo" or "Skip", stop.skipped and 44 or 40)
     currentCard.action:ClearAllPoints()
     currentCard.action:SetPoint("TOPRIGHT", -8, -8)
-    -- A level step has to be reached. It only offers Remove for its quest.
+    -- A level step has no buttons. It belongs to the quests that need the level.
     local canSkip = stop.kind ~= "level"
     currentCard.action:SetShown(canSkip)
-    local anchor = canSkip and currentCard.action or nil
+    local anchor = currentCard.action
     if showAside then
         captionButton(currentCard.aside, "Side", 40)
         currentCard.aside:ClearAllPoints()
@@ -1306,11 +1312,7 @@ local function paintCurrentCard(stop, index)
     if showDrop then
         captionButton(currentCard.drop, "Remove", 62)
         currentCard.drop:ClearAllPoints()
-        if anchor then
-            currentCard.drop:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
-        else
-            currentCard.drop:SetPoint("TOPRIGHT", -8, -8)
-        end
+        currentCard.drop:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
         currentCard.drop:Show()
     else
         currentCard.drop:Hide()

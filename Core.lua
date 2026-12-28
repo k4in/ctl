@@ -519,11 +519,16 @@ function ns.ToggleGuideEnd(key)
     end
 end
 
+-- A level step comes and goes with the quests that need it. The player cannot move it.
+local function levelKey(key)
+    return key:sub(1, 6) == "level\031"
+end
+
 function ns.GuideStart()
     if not ns.ready then return nil end
     local db = ns.CharDB()
     local key = db.guideStart
-    if type(key) ~= "string" or key == "" then
+    if type(key) ~= "string" or key == "" or levelKey(key) then
         db.guideStart = nil
         return nil
     end
@@ -535,7 +540,7 @@ function ns.SetGuideStart(key)
     local db = ns.CharDB()
     if key == nil or key == false or key == "" then
         db.guideStart = nil
-    elseif type(key) == "string" then
+    elseif type(key) == "string" and not levelKey(key) then
         db.guideStart = key
     else
         return
@@ -971,7 +976,7 @@ end
 function ns.RecalculateFromStep(index)
     if not ns.ready or not ns.StepKey then return end
     local stop = ns.lastPlan and ns.lastPlan.steps and ns.lastPlan.steps[index]
-    if not stop then return end
+    if not stop or stop.kind == "level" then return end
     local key = ns.StepKey(stop)
     ns.CharDB().skipped[key] = nil
     ns.CharDB().guideStart = key
@@ -1083,6 +1088,24 @@ local function rowsById(rows)
     return byId
 end
 
+-- Whether the log quest `anchor` still wants `acceptId`, by its checkbox and its cutoff.
+function ns.AnchorKeeps(anchor, acceptId, chain)
+    if not ns.IsIncluded(anchor) then return false end
+    local anchorChain = ns.ChainInfo(anchor) or chain
+    local cutoff = ns.ChainCutoff(anchor, anchorChain)
+    if type(cutoff) ~= "number" or cutoff == anchor then return false end
+    local passed = false
+    for _, id in ipairs(anchorChain.ids or {}) do
+        if not passed then
+            if id == anchor then passed = true end
+        else
+            if id == acceptId then return true end
+            if id == cutoff then return false end
+        end
+    end
+    return false
+end
+
 -- A follow-up stays reserved only while it is still ahead and still wanted.
 function ns.FollowupReserved(acceptId, fromId, live)
     if type(acceptId) ~= "number" or acceptId <= 0 then return false end
@@ -1101,22 +1124,25 @@ function ns.FollowupReserved(acceptId, fromId, live)
                 if id == acceptId then break end
                 if live[id] ~= nil then anchor = id end
             end
-            if anchor then
-                if not ns.IsIncluded(anchor) then return false end
-                local anchorChain = ns.ChainInfo(anchor) or chain
-                local cutoff = ns.ChainCutoff(anchor, anchorChain)
-                if type(cutoff) ~= "number" or cutoff == anchor then return false end
+            if anchor then return ns.AnchorKeeps(anchor, acceptId, chain) end
+        end
+        -- Some chains only link forward, so the follow-up cannot name its log quest.
+        -- Ask the log quests instead, unless the quest before it is already turned in.
+        if type(fromId) ~= "number" or not (ns.IsQuestDone and ns.IsQuestDone(fromId)) then
+            local owned = false
+            for anchor in pairs(live) do
+                local info = ns.ChainInfo(anchor)
                 local passed = false
-                for _, id in ipairs(anchorChain.ids or {}) do
-                    if not passed then
-                        if id == anchor then passed = true end
-                    else
-                        if id == acceptId then return true end
-                        if id == cutoff then return false end
+                for _, id in ipairs(type(info) == "table" and info.ids or {}) do
+                    if passed and id == acceptId then
+                        if ns.AnchorKeeps(anchor, acceptId, info) then return true end
+                        owned = true
+                        break
                     end
+                    if id == anchor then passed = true end
                 end
-                return false
             end
+            if owned then return false end
         end
     end
     if type(fromId) == "number" and type(live) == "table" and live[fromId] ~= nil and not ns.IsIncluded(fromId) then
