@@ -8,38 +8,6 @@ local function absId(value)
     return value
 end
 
--- A prerequisite that belongs to this chain is not an outside requirement.
--- preQuestGroup must all be met. preQuestSingle is met by any one of them.
-function ns.MissingOutside(prereq, chainSet, satisfied)
-    local missing, seen = {}, {}
-    local function add(id)
-        if type(id) ~= "number" or id <= 0 or seen[id] then return end
-        if type(chainSet) == "table" and chainSet[id] then return end
-        if type(satisfied) == "function" and satisfied(id) then return end
-        seen[id] = true
-        missing[#missing + 1] = id
-    end
-    if type(prereq) ~= "table" then return missing end
-    if type(prereq.parent) == "number" then add(prereq.parent) end
-    if type(prereq.group) == "table" then
-        for _, id in ipairs(prereq.group) do add(id) end
-    end
-    if type(prereq.single) == "table" and prereq.single[1] ~= nil then
-        local covered = false
-        for _, id in ipairs(prereq.single) do
-            if (type(chainSet) == "table" and chainSet[id]) or (type(satisfied) == "function" and satisfied(id)) then
-                covered = true
-                break
-            end
-        end
-        if not covered then
-            for _, id in ipairs(prereq.single) do add(id) end
-        end
-    end
-    table.sort(missing)
-    return missing
-end
-
 function ns.FirstOpenQuest(ids, done)
     if type(ids) ~= "table" then return nil end
     for _, id in ipairs(ids) do
@@ -333,22 +301,57 @@ function ns.CatalogGroups(rows)
     return order
 end
 
-function ns.QuestPrereq(questId)
-    local parent = type(ns.QuestNumber) == "function" and absId(ns.QuestNumber(questId, "parentQuest")) or nil
-    if parent and type(ns.QuestNumber) == "function" and ns.QuestNumber(parent, "breadcrumbForQuestId") == questId then
-        parent = nil
+-- What has to happen before a quest can be accepted. Every entry has to be met,
+-- and any one quest of an entry meets it. `active` is met by accepting that quest.
+-- A chain already runs in order by itself, so its parent quest is not listed.
+function ns.QuestNeeds(questId)
+    local needs = {}
+    if type(ns.QuestList) ~= "function" then return needs end
+    for _, value in ipairs(ns.QuestList(questId, "preQuestGroup")) do
+        local id = absId(value)
+        -- A negative id has to be that very quest. Otherwise an exclusive one counts too.
+        if id and id ~= questId then needs[#needs + 1] = { ids = { id }, strict = value < 0, of = questId } end
     end
-    local function list(field)
-        local ids = {}
-        local raw = type(ns.QuestList) == "function" and ns.QuestList(questId, field) or nil
-        if type(raw) ~= "table" then return ids end
-        for _, value in ipairs(raw) do
-            local id = absId(value)
-            if id then ids[#ids + 1] = id end
+    local single = {}
+    for _, value in ipairs(ns.QuestList(questId, "preQuestSingle")) do
+        local id = absId(value)
+        if id and id ~= questId then single[#single + 1] = id end
+    end
+    if #single > 0 then needs[#needs + 1] = { ids = single, strict = true, of = questId } end
+    local active = absId(ns.QuestNumber(questId, "availableStartingWith"))
+    if active and active ~= questId then needs[#needs + 1] = { ids = { active }, strict = true, active = true, of = questId } end
+    return needs
+end
+
+-- The needing quest itself (`of`) can share a name and item with what it needs.
+local function copiesOf(questId)
+    if type(ns.QuestCopies) == "function" then return ns.QuestCopies(questId) end
+    return { questId }
+end
+
+function ns.NeedDone(need)
+    if type(ns.IsQuestDone) ~= "function" then return false end
+    for _, id in ipairs(need.ids) do
+        for _, copy in ipairs(copiesOf(id)) do
+            if copy ~= need.of and ns.IsQuestDone(copy) then return true end
         end
-        return ids
+        if not need.strict then
+            for _, other in ipairs(ns.QuestList(id, "exclusiveTo")) do
+                if ns.IsQuestDone(absId(other)) then return true end
+            end
+        end
     end
-    return { parent = parent, group = list("preQuestGroup"), single = list("preQuestSingle") }
+    return false
+end
+
+-- The quest of this entry that `has` knows, under any of its ids.
+function ns.NeedMatch(need, has)
+    for _, id in ipairs(need.ids) do
+        for _, copy in ipairs(copiesOf(id)) do
+            if copy ~= need.of and has(copy, need.active) then return copy end
+        end
+    end
+    return nil
 end
 
 function ns.QuestSkillLine(questId)
@@ -489,17 +492,47 @@ local function chainIdSet(ids)
     return set
 end
 
-function ns.OutsideMissing(questId, ids, inLog)
-    local set = chainIdSet(ids)
-    local function satisfied(id)
-        if type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id) then return true end
-        if type(inLog) == "table" and inLog[id] and (type(ns.IsIncluded) ~= "function" or ns.IsIncluded(id)) then
-            return true
-        end
-        if ns.PickedIncludes(id) then return true end
-        return false
+-- Whether the guide will see to this quest: in the log and included, or picked.
+local function guideCovers(questId, active)
+    if not active and type(ns.IsAcceptOnly) == "function" and ns.IsAcceptOnly(questId) then return false end
+    local live = ns.liveQuestIds
+    if type(live) == "table" and live[questId]
+        and (active or type(ns.IsIncluded) ~= "function" or ns.IsIncluded(questId)) then
+        return true
     end
-    return ns.MissingOutside(ns.QuestPrereq(questId), set, satisfied)
+    return ns.PickedIncludes(questId)
+end
+
+-- Each requirement from outside this quest's own chain, with its state:
+-- done, planned (the guide gets to it first), or missing.
+function ns.OutsideNeeds(questId, ids)
+    local set = chainIdSet(ids)
+    local function inChain(id) return set[id] end
+    local list = {}
+    for _, need in ipairs(ns.QuestNeeds(questId)) do
+        if not ns.NeedMatch(need, inChain) then
+            local state = "missing"
+            if ns.NeedDone(need) then state = "done"
+            elseif ns.NeedMatch(need, guideCovers) then state = "planned" end
+            list[#list + 1] = { ids = need.ids, active = need.active, state = state }
+        end
+    end
+    return list
+end
+
+function ns.OutsideMissing(questId, ids)
+    local missing, seen = {}, {}
+    for _, need in ipairs(ns.OutsideNeeds(questId, ids)) do
+        if need.state == "missing" then
+            for _, id in ipairs(need.ids) do
+                if not seen[id] then
+                    seen[id] = true
+                    missing[#missing + 1] = id
+                end
+            end
+        end
+    end
+    return missing
 end
 
 local function clearChainState(db, ids)
@@ -892,7 +925,7 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
             else
                 openId = openId or id
                 remaining = true
-                if #ns.OutsideMissing(id, ids, live) > 0 then
+                if #ns.OutsideMissing(id, ids) > 0 then
                     blockedAt = id
                     stopped = true
                 end

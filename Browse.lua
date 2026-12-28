@@ -193,30 +193,22 @@ end
 
 showQuestHover = ns.Guarded(showQuestHover, function() buildingTip = false end)
 
-local function missingLines(questId, ids)
-    local lines = {}
-    if type(ns.OutsideMissing) ~= "function" then return lines end
-    local live = ns.liveQuestIds
-    local missing = ns.OutsideMissing(questId, ids, live)
-    for index, id in ipairs(missing) do
-        if index > 4 then break end
-        local name = type(ns.QuestName) == "function" and ns.QuestName(id) or nil
-        lines[#lines + 1] = {
-            text = "Needs " .. (name or ("quest " .. id)) .. " first.",
-            r = 1, g = 0.35, b = 0.35,
-        }
+-- Short text for quests that unlock this one: the missing ones in red, or the
+-- ones the guide gets to first in yellow.
+local function needText(questId, ids)
+    if type(ns.OutsideNeeds) ~= "function" then return nil end
+    local missing, planned = {}, {}
+    for _, need in ipairs(ns.OutsideNeeds(questId, ids)) do
+        if need.state == "missing" then missing[#missing + 1] = need
+        elseif need.state == "planned" then planned[#planned + 1] = need end
     end
-    return lines
-end
-
-local function firstMissingName(questId, ids)
-    if type(ns.OutsideMissing) ~= "function" then return nil end
-    local missing = ns.OutsideMissing(questId, ids, ns.liveQuestIds)
-    local id = missing and missing[1]
-    if type(id) ~= "number" then return nil end
-    local name = type(ns.QuestName) == "function" and ns.QuestName(id) or nil
-    if type(name) == "string" and name ~= "" then return name end
-    return "quest " .. id
+    local function label(word, list)
+        if #list > 1 then return word .. " " .. #list .. " quests" end
+        return word .. " " .. (ns.QuestName(list[1].ids[1]) or ("quest " .. list[1].ids[1]))
+    end
+    if #missing > 0 then return label("Needs", missing), 1, 0.35, 0.35 end
+    if #planned > 0 then return label("After", planned), 1, 0.82, 0 end
+    return nil
 end
 
 local function anchorOf(row)
@@ -331,8 +323,8 @@ local function questState(quest, blocked)
         return "Log", 0.75, 0.75, 0.75
     end
     if blocked then
-        local missing = firstMissingName(quest.openId, quest.ids)
-        if missing then return "Needs " .. missing, 1, 0.35, 0.35 end
+        local text, r, g, b = needText(quest.openId, quest.ids)
+        if text then return text, r, g, b end
         return "Needs prerequisite", 1, 0.35, 0.35
     end
     if type(ns.QuestLevelLocked) == "function" and ns.QuestLevelLocked(quest.openId) then
@@ -345,7 +337,7 @@ local function questState(quest, blocked)
         end
         return "Level", 1, 0.5, 0.25
     end
-    return nil
+    return needText(quest.openId, quest.ids)
 end
 
 -- A search opens every chain, which is thousands of lines. Only the lines in view
@@ -481,7 +473,7 @@ local function chainMember()
         elseif row.done then
             lines[#lines + 1] = { text = "Already complete.", r = 0.7, g = 0.7, b = 0.7 }
         elseif row.blocked then
-            for _, line in ipairs(missingLines(row.memberId, row.ids)) do lines[#lines + 1] = line end
+            lines[#lines + 1] = { text = "Locked until the missing quests are done or in the guide.", r = 1, g = 0.35, b = 0.35 }
         elseif row.role == "followup" then
             if row.included then
                 lines[#lines + 1] = { text = "Uncheck to drop this quest and every quest after it.", r = 0.8, g = 0.8, b = 0.8 }
@@ -631,7 +623,7 @@ local function questRow()
         elseif row.finished then
             lines[#lines + 1] = { text = "Already complete.", r = 0.7, g = 0.7, b = 0.7 }
         elseif row.blocked and not row.included then
-            for _, line in ipairs(missingLines(row.openId, row.ids)) do lines[#lines + 1] = line end
+            lines[#lines + 1] = { text = "Add the missing quests to the guide first.", r = 1, g = 0.35, b = 0.35 }
         else
             lines[#lines + 1] = { text = "Check to add this quest to the guide. Open the chain to choose follow-ups.", r = 0.8, g = 0.8, b = 0.8 }
         end
@@ -879,7 +871,12 @@ local function paint()
                         member.mark:SetShown(on and not finished)
                         member.tipName = name
                         member.zoneText = memberZone(memberId, zoneLabel)
-                        member.zone:SetText(member.zoneText or "")
+                        local need, nr, ng, nb
+                        if not finished and not (ns.liveQuestIds and ns.liveQuestIds[memberId]) then
+                            need, nr, ng, nb = needText(memberId, quest.ids)
+                        end
+                        member.zone:SetText(need or member.zoneText or "")
+                        member.zone:SetTextColor(nr or 0.5, ng or 0.5, nb or 0.5)
                         member.name:SetText(chainText({
                             index = memberIndex,
                             level = level,

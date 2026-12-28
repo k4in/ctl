@@ -2145,6 +2145,35 @@ local function showChainTip(row, owner)
     buildingQuestTip = false
 end
 
+-- Quests outside this chain that unlock it, and how far each one is.
+function ns.AddQuestNeeds(questId)
+    if type(ns.OutsideNeeds) ~= "function" then return end
+    if ns.IsQuestDone(questId) or (type(ns.liveQuestIds) == "table" and ns.liveQuestIds[questId]) then return end
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(questId) or nil
+    local needs = ns.OutsideNeeds(questId, chain and chain.ids or { questId })
+    if #needs == 0 then return end
+    GameTooltip:AddLine("Unlocked by:", 1, 0.82, 0)
+    for _, need in ipairs(needs) do
+        local names = {}
+        for index, id in ipairs(need.ids) do
+            if index > 3 then
+                names[#names + 1] = (#need.ids - 3) .. " more"
+                break
+            end
+            names[#names + 1] = ns.QuestName(id) or ("Quest " .. id)
+        end
+        local text = table.concat(names, " or ")
+        if need.active then text = text .. " (accepted)" end
+        if need.state == "done" then
+            GameTooltip:AddLine("- " .. text .. ": done", 0.25, 0.75, 0.25, true)
+        elseif need.state == "planned" then
+            GameTooltip:AddLine("- " .. text .. ": comes first in your guide", 1, 0.82, 0, true)
+        else
+            GameTooltip:AddLine("- " .. text .. ": not done and not in your guide", 1, 0.35, 0.35, true)
+        end
+    end
+end
+
 function ns.AddQuestDetails(questId, objectives)
     if type(questId) ~= "number" then return end
     addQuestBody(questId, objectives)
@@ -2157,6 +2186,7 @@ function ns.AddQuestDetails(questId, objectives)
             GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
         end
     end
+    ns.AddQuestNeeds(questId)
 end
 
 function ns.KeepQuestTip(questId, rebuild)

@@ -967,6 +967,19 @@ function ns.LiveChainId(classicId, parentId)
     return classicId
 end
 
+-- Every id the same quest is known under. Two linked quests are separate steps
+-- of a chain, even when they share a name and an item.
+function ns.QuestCopies(questId)
+    local ids = { questId }
+    local row = copiesReady and copyMeta[questId] or nil
+    local group = row and row.sig and copyGroups[row.sig] or nil
+    for _, id in ipairs(group or {}) do
+        local other = copyMeta[id]
+        if id ~= questId and other and not (row.link and other.link) then ids[#ids + 1] = id end
+    end
+    return ids
+end
+
 function ns.QuestCopiesReady()
     return copiesReady
 end

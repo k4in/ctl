@@ -23,6 +23,20 @@ function ns.StepKey(stop)
     return key
 end
 
+-- Calls `fn` with every step that has to be done first because its quest unlocks
+-- this accept. A quest without a turn-in on the list is ready once its objectives are.
+local function eachUnlock(stop, accept, turnin, objectives, fn)
+    for _, need in ipairs(stop.needs or {}) do
+        local step = turnin[need.id]
+        if need.active then step = accept[need.id] end
+        if step then
+            fn(step)
+        elseif not need.active then
+            for _, obj in ipairs(objectives[need.id] or {}) do fn(obj) end
+        end
+    end
+end
+
 -- Quests the character cannot accept yet stay behind the end visit.
 -- The level-cap slider is separate: those objectives can already be accepted.
 local function cannotAcceptYet(stops)
@@ -47,7 +61,9 @@ local function cannotAcceptYet(stops)
         for _, stop in ipairs(stops) do
             if type(stop) == "table" and type(stop.questId) == "number" and not locked[stop.questId] then
                 local previous = stop.afterTurnin or stop.afterAccept
-                if type(previous) == "number" and locked[previous] then
+                local waits = type(previous) == "number" and locked[previous]
+                for _, need in ipairs(stop.needs or {}) do waits = waits or locked[need.id] end
+                if waits then
                     locked[stop.questId] = true
                     changed = true
                 end
@@ -195,6 +211,7 @@ function ns.SplitHeld(stops)
                 for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do list[#list + 1] = obj end
             end
         end
+        eachUnlock(stop, accept, turnin, objectives, function(earlier) list[#list + 1] = earlier end)
         return list
     end
     local changed = true
@@ -447,6 +464,7 @@ function ns.StepWaits(pool)
                 for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do list[#list + 1] = obj end
             end
         end
+        eachUnlock(stop, accept, turnin, objectives, function(earlier) list[#list + 1] = earlier end)
         if stop.kind == "objective" or stop.kind == "turnin" then
             local earlier = accept[stop.questId]
             if earlier then list[#list + 1] = earlier end
@@ -629,6 +647,19 @@ function ns.ParkLevelGates(steps)
         end
     end
     if not next(gated) then return steps end
+    -- A quest that a gated one unlocks waits behind the same level.
+    local changed = true
+    while changed do
+        changed = false
+        for _, stop in ipairs(steps) do
+            for _, need in ipairs(type(stop) == "table" and stop.needs or {}) do
+                if gated[need.id] and (gated[stop.questId] or -1) < gated[need.id] then
+                    gated[stop.questId] = gated[need.id]
+                    changed = true
+                end
+            end
+        end
+    end
     local hasOpenWork = false
     for _, stop in ipairs(steps) do
         if type(stop) == "table" and not stop.parked and not stop.aside and not stop.skipped
@@ -722,6 +753,11 @@ function ns.FitQuestLog(steps, occupied, inLog)
             local gate = level[stop.questId]
             if gate and gate ~= stop and not taken[gate] then return false end
         end
+        local open = false
+        eachUnlock(stop, accept, turnin, objectives, function(earlier)
+            if not taken[earlier] then open = true end
+        end)
+        if open then return false end
         if stop.kind == "accept" and not inLog[stop.questId] and not accepted[stop.questId] then
             if occupied >= limit then return false end
         end
@@ -1882,6 +1918,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, raw, lockEnd)
                 for _, obj in ipairs(objectives[stop.afterTurnin] or {}) do block(index, obj) end
             end
         end
+        eachUnlock(stop, accept, turnin, objectives, function(earlier) block(index, earlier) end)
     end
     holdSharedCamps(geo, blockers)
 
@@ -1928,6 +1965,7 @@ function ns.OrderStops(stops, _, player, cost, pinKey, raw, lockEnd)
         emitting[stop] = true
         if stop.afterTurnin then emit(turnin[stop.afterTurnin]) end
         if stop.afterAccept then emit(accept[stop.afterAccept]) end
+        eachUnlock(stop, accept, turnin, objectives, emit)
         if stop.kind == "accept" then emit(level[stop.questId]) end
         if stop.kind == "turnin" then
             for _, obj in ipairs(objectives[stop.questId] or {}) do emit(obj) end
@@ -2083,6 +2121,119 @@ function ns.WithPendingQuests(view, rows, steps)
     return view
 end
 
+-- Leaves out quests that cannot be accepted because another quest is neither done
+-- nor on this plan, along with everything that follows them. The accepts that stay
+-- remember in `needs` which quests of the plan have to come first.
+function ns.HoldLockedQuests(stops, inLog)
+    local quests, order = {}, {}
+    for _, stop in ipairs(stops) do
+        local id = stop.questId
+        if type(id) == "number" and stop.kind ~= "level" then
+            local quest = quests[id]
+            if not quest then
+                quest = {}
+                quests[id] = quest
+                if not inLog[id] then order[#order + 1] = id end
+            end
+            if stop.kind == "turnin" then quest.turnin = true end
+            if stop.kind == "accept" then
+                quest.accept = stop
+                quest.after = stop.afterTurnin or stop.afterAccept
+            end
+        end
+    end
+    local needsOf, dropped, held = {}, {}, {}
+    for _, id in ipairs(order) do
+        local open = {}
+        for _, need in ipairs(ns.QuestNeeds(id)) do
+            if not ns.NeedDone(need) then open[#open + 1] = need end
+        end
+        needsOf[id] = open
+    end
+    local function onPlan(id, active)
+        if dropped[id] then return false end
+        if inLog[id] and active then return true end
+        if inLog[id] and not quests[id] then
+            return ns.IsIncluded(id) and not (ns.IsAcceptOnly and ns.IsAcceptOnly(id))
+        end
+        local quest = quests[id]
+        return quest ~= nil and (active or quest.turnin or inLog[id] == true)
+    end
+    local changed = true
+    while changed do
+        changed = false
+        for _, id in ipairs(order) do
+            if not dropped[id] then
+                local lost = quests[id].after and dropped[quests[id].after]
+                for _, need in ipairs(needsOf[id]) do
+                    if not ns.NeedMatch(need, onPlan) then
+                        lost = true
+                        held[#held + 1] = need
+                    end
+                end
+                if lost then
+                    dropped[id] = true
+                    changed = true
+                end
+            end
+        end
+    end
+    ns.heldNeeds = held
+
+    -- Which quests a quest waits for, so two of them never wait for each other.
+    local waits = {}
+    for id, quest in pairs(quests) do waits[id] = { quest.after } end
+    local function reaches(from, target, seen)
+        if from == target then return true end
+        if seen[from] then return false end
+        seen[from] = true
+        for _, id in pairs(waits[from] or {}) do
+            if reaches(id, target, seen) then return true end
+        end
+        return false
+    end
+    for _, id in ipairs(order) do
+        local accept = quests[id].accept
+        if accept and not dropped[id] then
+            for _, need in ipairs(needsOf[id]) do
+                local from = ns.NeedMatch(need, function(other, active)
+                    return onPlan(other, active) and not reaches(other, id, {})
+                end)
+                -- The chain itself already waits for the quest before this one.
+                local chained = quests[id].after and ns.NeedMatch(need, function(other) return other == quests[id].after end)
+                if from and not chained and not (need.active and inLog[from]) then
+                    accept.needs = accept.needs or {}
+                    accept.needs[#accept.needs + 1] = { id = from, active = need.active }
+                    waits[id][#waits[id] + 1] = from
+                end
+            end
+        end
+    end
+    if not next(dropped) then return stops end
+
+    local kept = {}
+    for _, stop in ipairs(stops) do
+        if not dropped[stop.questId] then
+            if stop.kind == "turnin" and dropped[stop.acceptId] then
+                -- Still the next quest of this chain, only not one to accept right away.
+                stop.laterId = stop.acceptId
+                stop.acceptId, stop.acceptName, stop.nextName, stop.nextArea = nil, nil, nil, nil
+                stop.note = not inLog[stop.questId] and "not in the log yet" or nil
+            end
+            kept[#kept + 1] = stop
+        end
+    end
+    return kept
+end
+
+-- True once a quest that was left out has one of its missing quests done.
+function ns.HeldQuestReady()
+    for _, need in ipairs(ns.heldNeeds or {}) do
+        if ns.NeedDone(need) then return true end
+    end
+    return false
+end
+
 function ns.BuildPlan(rows, player)
     if ns.CheckQuestData then ns.CheckQuestData() end
     if ns.dbOpen == nil then ns.OpenDatabase() end
@@ -2220,25 +2371,40 @@ function ns.BuildPlan(rows, player)
 
     -- Quests picked before they are in the log. The chain starts at the first quest that is not done yet.
     if dbReady and type(ns.PickedRoots) == "function" then
+        local turnins = {}
+        for _, stop in ipairs(stops) do
+            if stop.kind == "turnin" then turnins[stop.questId] = stop end
+        end
         for _, rootId in ipairs(ns.PickedRoots()) do
             local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(rootId) or nil
             local ids = chain and chain.ids or { rootId }
-            local logged = false
-            for _, id in ipairs(ids) do
+            local loggedId, loggedNext
+            for index, id in ipairs(ids) do
                 if inLog[id] and not (ns.IsQuestDone and ns.IsQuestDone(id)) then
-                    logged = true
+                    loggedId, loggedNext = id, ids[index + 1]
                     break
                 end
             end
-            if not logged then
+            -- A quest in the log plans its own chain. Where several chains start with
+            -- it, it names none of them, so this one goes on from there.
+            local fromLog = false
+            if loggedId and loggedNext and ns.IsIncluded(loggedId) then
+                fromLog = true
+                local own = ns.ChainInfo(loggedId)
+                for _, id in ipairs(own and own.ids or {}) do
+                    if id == loggedNext then fromLog = false end
+                end
+            end
+            if not loggedId or fromLog then
                 local startId
-                if type(ns.FirstOpenQuest) == "function" then
+                if fromLog then
+                    startId = loggedNext
+                elseif type(ns.FirstOpenQuest) == "function" then
                     startId = ns.FirstOpenQuest(ids, ns.IsQuestDone)
                 else
                     startId = rootId
                 end
                 if startId and ns.QuestHidden and ns.QuestHidden(startId) then startId = nil end
-                local missing = startId and type(ns.OutsideMissing) == "function" and ns.OutsideMissing(startId, ids, inLog) or nil
                 local cutoff = chain and ns.ChainCutoff and ns.ChainCutoff(rootId, chain) or startId
                 local startPos, cutoffPos
                 for index, id in ipairs(ids) do
@@ -2246,8 +2412,9 @@ function ns.BuildPlan(rows, player)
                     if id == cutoff then cutoffPos = index end
                 end
                 local prefixDone = startPos and cutoffPos and cutoffPos < startPos
-                if startId and not prefixDone and not addedFollow[startId] and (not missing or #missing == 0) then
+                if startId and not prefixDone then
                     local previousId, previousTurnin
+                    if fromLog then previousId, previousTurnin = loggedId, turnins[loggedId] end
                     local started = false
                     for _, id in ipairs(ids) do
                         if not started then
@@ -2256,11 +2423,15 @@ function ns.BuildPlan(rows, player)
                         if started then
                             if id ~= startId then
                                 local allowed = ns.FollowupId({ nextId = id }, inLog)
-                                if not allowed or addedFollow[id] then break end
+                                if not allowed then break end
                             end
-                            if type(ns.OutsideMissing) == "function" and #ns.OutsideMissing(id, ids, inLog) > 0 then
-                                break
+                            -- Another chain begins with the same quest. This one goes on behind it.
+                            if addedFollow[id] then
+                                previousId, previousTurnin = id, turnins[id]
+                                if id == cutoff then break end
                             end
+                        end
+                        if started and not addedFollow[id] then
                             addedFollow[id] = true
                             local followName = ns.QuestName(id) or ("Quest " .. id)
                             local spec = {
@@ -2275,7 +2446,7 @@ function ns.BuildPlan(rows, player)
                             }
                             local ok, followStops = pcall(ns.CollectStops, id, spec)
                             if not ok or type(followStops) ~= "table" then break end
-                            if previousTurnin then
+                            if previousTurnin and not previousTurnin.acceptId then
                                 attachFollowup(previousTurnin, followStops, followName, id)
                             end
                             countObjectives(followStops, objCount)
@@ -2289,6 +2460,7 @@ function ns.BuildPlan(rows, player)
                             end
                             previousId = id
                             previousTurnin = followTurnin
+                            turnins[id] = followTurnin
                             if id == cutoff then break end
                         end
                     end
@@ -2296,6 +2468,8 @@ function ns.BuildPlan(rows, player)
             end
         end
     end
+
+    if dbReady then stops = ns.HoldLockedQuests(stops, inLog) end
 
     if type(ns.VisitStops) == "function" then
         local extra = ns.VisitStops(player)

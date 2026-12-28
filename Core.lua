@@ -1268,9 +1268,11 @@ local function rememberHandoffs(plan, rows)
     end
     local found = {}
     for _, stop in ipairs(plan and plan.steps or {}) do
-        if stop.kind == "turnin" and not stop.planned and type(stop.acceptId) == "number"
-            and ns.FollowupReserved(stop.acceptId, stop.questId, live) then
-            found[stop.acceptId] = stop.questId
+        -- laterId is a follow-up that another quest still locks. It stays reserved too.
+        local nextId = stop.acceptId or stop.laterId
+        if stop.kind == "turnin" and not stop.planned and type(nextId) == "number"
+            and ns.FollowupReserved(nextId, stop.questId, live) then
+            found[nextId] = stop.questId
         elseif stop.followup and not stop.planned and stop.kind == "accept"
             and type(stop.questId) == "number" and not found[stop.questId] then
             local fromId = stop.afterTurnin
@@ -1298,12 +1300,14 @@ end
 -- Login, refresh, shift-click, skip, undo skip, membership edits, and an
 -- abandoned quest build a new order. So does accepting a quest that is not
 -- already a step, when auto-add is on and that quest is included.
--- Finishing a step never does. A quest the player already left out stays out.
+-- Finishing a step never does, unless it unlocks a quest that had to be left out.
+-- A quest the player already left out stays out.
 local function needsRebuild(reasons, accepts, rows)
     if not ns.lastPlan then return true end
     if reasons.login or reasons.plan or reasons.manual or reasons.abandon or reasons.skip or reasons.aside or reasons.visit then
         return true
     end
+    if ns.HeldQuestReady and ns.HeldQuestReady() then return true end
     if reasons.zone and ns.PlanHasDungeonRun and ns.PlanHasDungeonRun(ns.lastPlan) then
         return true
     end
