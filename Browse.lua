@@ -162,8 +162,61 @@ end)
 
 local status = parent:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 status:SetPoint("BOTTOMLEFT", 24, 16)
-status:SetPoint("RIGHT", parent, "RIGHT", -24, 0)
 status:SetJustifyH("LEFT")
+status:SetWordWrap(false)
+
+-- The level the guide leads to, on every tab with a quest list.
+local ending = CreateFrame("Frame", nil, parent)
+ending:SetPoint("BOTTOMRIGHT", -24, 12)
+ending:SetSize(1, 20)
+ending:EnableMouse(true)
+ending.text = ending:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+ending.text:SetPoint("RIGHT", 0, 0)
+status:SetPoint("RIGHT", ending, "LEFT", -12, 0)
+
+local function levelText(level, max)
+    return max and tostring(level) or string.format("%.1f", level)
+end
+
+local function xpText(amount)
+    local text = tostring(math.floor(amount + 0.5))
+    local count
+    repeat text, count = text:gsub("^(%d+)(%d%d%d)", "%1,%2") until count == 0
+    return text
+end
+
+local function paintEnding()
+    local result = view and ns.GuideEndLevel() or nil
+    ending.result = result
+    ending:SetShown(result ~= nil)
+    ending.text:SetText(result and "Guide ends at level |cffffd100" .. levelText(result.level, result.max) .. "|r" or "")
+    ending:SetWidth(result and math.ceil(ending.text:GetStringWidth()) + 2 or 1)
+end
+
+local function showEndingTip()
+    local result = ending.result
+    if not result then return end
+    local text = {
+        "You are at level " .. levelText(result.from) .. " now.",
+        "Quests: " .. xpText(result.quests) .. " XP",
+        "Kills for objectives: about " .. xpText(result.kills) .. " XP",
+    }
+    if result.unknown > 0 then
+        text[#text + 1] = result.unknown == 1 and "1 quest has no known XP and is not counted."
+            or result.unknown .. " quests have no known XP and are not counted."
+    end
+    if (ns.questLogHeld or 0) > 0 then
+        text[#text + 1] = "Quests that do not fit in your quest log yet are not counted."
+    end
+    if result.gate then
+        text[#text + 1] = string.format("A quest on the way needs level %d. The guide only brings you to %s by then.",
+            result.gate, levelText(result.gateAt))
+    end
+    text[#text + 1] = "Other kills and rested XP are not counted, so you will usually end up a bit higher."
+    showTip(ending, "Guide ends at level " .. levelText(result.level, result.max), text)
+end
+ending:SetScript("OnEnter", showEndingTip)
+ending:SetScript("OnLeave", hideTip)
 
 local empty = child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 empty:SetPoint("TOPLEFT", child, "TOPLEFT", 4, 0)
@@ -1039,6 +1092,7 @@ function ns.RenderCatalog(reading)
     hideCheck:SetChecked(ns.CharDB().hideCompleted ~= false)
     zoneCheck:SetChecked(view.thisZone and true or false)
     guideCheck:SetChecked(view.inGuide and true or false)
+    paintEnding()
     paint()
     silent = false
 end
@@ -1065,6 +1119,7 @@ function ns.ShowList(name)
     search:SetShown(shown)
     scroll:SetShown(shown)
     status:SetShown(shown)
+    if not shown then ending:Hide() end
     reset:SetShown(name == "My Plan")
     local left = 24
     for _, item in ipairs({
@@ -1178,5 +1233,12 @@ local watcher = CreateFrame("Frame")
 watcher:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 pcall(watcher.RegisterEvent, watcher, "SKILL_LINES_CHANGED")
 watcher:SetScript("OnEvent", function() ns.RenderCatalog() end)
+
+-- A kill or a discovery moves the level without changing the list.
+local progress = CreateFrame("Frame")
+progress:RegisterEvent("PLAYER_XP_UPDATE")
+progress:SetScript("OnEvent", ns.Guarded(function()
+    if view and parent:IsShown() then paintEnding() end
+end))
 
 ns.ShowList("My Plan")
