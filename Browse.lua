@@ -556,9 +556,8 @@ local function putName(row, beside, side, gap)
 end
 
 local function titleText(level, questId, name, dim)
-    local prefix = ns.QuestLevelPrefix(level, questId)
-    if dim then prefix = GRAY_CODE .. prefix:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "|r" end
-    return prefix .. (dim and GRAY_CODE or WHITE_CODE) .. (name or "Quest") .. "|r"
+    -- The level keeps its color on a gray quest too.
+    return ns.QuestLevelPrefix(level, questId) .. (dim and GRAY_CODE or WHITE_CODE) .. (name or "Quest") .. "|r"
 end
 
 local ACCEPT_ONLY = {
