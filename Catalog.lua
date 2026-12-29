@@ -169,7 +169,8 @@ local function byQuest(a, b)
 end
 
 local function byGroupLevel(a, b)
-    local left, right = a.minLevel or 0, b.minLevel or 0
+    local left = a.range and a.range.low or a.minLevel or 0
+    local right = b.range and b.range.low or b.minLevel or 0
     if left == 0 then left = 100000 end
     if right == 0 then right = 100000 end
     if left ~= right then return left < right end
@@ -227,6 +228,22 @@ function ns.CatalogPlacement(zoneOrSort, dungeon)
     return { rank = 1, name = name, group = group, zoneId = groupId }
 end
 
+-- Where a quest is listed on My Plan and the Log tab: by the quest itself, not by the
+-- start of its chain. `title` is the log's own header, for quests QuestieDB does not know.
+function ns.QuestPlacement(questId, title)
+    if ns.IsLibraryQuest(questId) then
+        return { rank = 5, name = "Library Books", zoneId = 0 }, 0, false
+    end
+    local zone = type(ns.QuestNumber) == "function" and ns.QuestNumber(questId, "zoneOrSort") or 0
+    if type(zone) ~= "number" then zone = 0 end
+    if zone == 0 and type(title) == "string" and title ~= "" and title ~= "No zone" then
+        return { rank = 1, name = title, zoneId = 0 }, 0, false
+    end
+    local dungeon = (zone > 0 and type(ns.IsDungeonArea) == "function" and ns.IsDungeonArea(zone))
+        or (type(ns.IsDungeonQuest) == "function" and ns.IsDungeonQuest(questId))
+    return ns.CatalogPlacement(zone, dungeon and true or false), zone, dungeon and true or false
+end
+
 function ns.CatalogPlayerPlace()
     if type(ns.PlayerLocation) ~= "function" then return nil end
     local location = ns.PlayerLocation()
@@ -234,6 +251,59 @@ function ns.CatalogPlayerPlace()
     if type(areaId) ~= "number" or areaId <= 0 then return nil end
     local dungeon = type(ns.IsDungeonArea) == "function" and ns.IsDungeonArea(areaId)
     return ns.CatalogPlacement(areaId, dungeon and true or false)
+end
+
+-- QuestieDB has no levels for zones. They are the narrowest ones that three quarters
+-- of a zone's quests have, so a few quests far above or below do not count.
+local ZONE_SHARE = 0.75
+local zoneLevels, zoneRanges = {}, {}
+
+local function placeKey(name, group)
+    if type(group) == "string" and group ~= "" and group ~= name then return name .. "\n" .. group end
+    return name
+end
+
+local function noteZoneLevel(record)
+    if record.level <= 0 or ns.IsLibraryQuest(record.id) then return end
+    local place = ns.QuestPlacement(record.id)
+    local keys = {}
+    if place.rank == 1 then keys[1] = place.name end
+    if place.group and (place.rank == 1 or place.name == "Dungeons") then
+        keys[#keys + 1] = placeKey(place.name, place.group)
+    end
+    for _, key in ipairs(keys) do
+        zoneLevels[key] = zoneLevels[key] or {}
+        table.insert(zoneLevels[key], record.level)
+    end
+end
+
+local function readZoneRanges()
+    zoneRanges = {}
+    for key, levels in pairs(zoneLevels) do
+        table.sort(levels)
+        local count = math.ceil(#levels * ZONE_SHARE)
+        local low, high = levels[1], levels[count]
+        for first = 2, #levels - count + 1 do
+            local last = first + count - 1
+            if levels[last] - levels[first] < high - low then low, high = levels[first], levels[last] end
+        end
+        zoneRanges[key] = { low = low, high = high }
+    end
+    zoneLevels = {}
+end
+
+function ns.ZoneRange(name, group)
+    return zoneRanges[placeKey(name, group)]
+end
+
+-- Yellow within the levels of a zone, orange and red below them, green and gray above.
+function ns.ZoneRangeTone(range)
+    local player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
+    if type(player) ~= "number" or player <= 0 then return 1, 0.82, 0 end
+    if player < range.low then return ns.LevelTone(range.low) end
+    if player <= range.high then return 1, 0.82, 0 end
+    if player - range.high <= ns.GreenRange() then return 0.25, 0.75, 0.25 end
+    return 0.50, 0.50, 0.50
 end
 
 function ns.CatalogGroups(rows)
@@ -245,6 +315,7 @@ function ns.CatalogGroups(rows)
             bucket = {
                 name = key,
                 rank = row.rank or 4,
+                zoneId = row.placeId,
                 minLevel = 0,
                 maxLevel = 0,
                 rows = {},
@@ -263,6 +334,7 @@ function ns.CatalogGroups(rows)
             local sub = bucket.groups[subName]
             if not sub then
                 sub = { name = subName, minLevel = 0, maxLevel = 0, rows = {} }
+                if row.rank == 1 or key == "Dungeons" then sub.range = ns.ZoneRange(key, subName) end
                 bucket.groups[subName] = sub
                 bucket.groupOrder[#bucket.groupOrder + 1] = sub
             end
@@ -270,9 +342,17 @@ function ns.CatalogGroups(rows)
             sub.rows[#sub.rows + 1] = row
         end
     end
+    for _, bucket in ipairs(order) do
+        if bucket.rank == 1 then
+            local range = ns.ZoneRange(bucket.name)
+            bucket.sortLevel = range and range.low or bucket.minLevel
+            -- The quests of a capital lead through all levels, so its levels say nothing.
+            if not (type(ns.CapitalArea) == "function" and ns.CapitalArea(bucket.zoneId)) then bucket.range = range end
+        end
+    end
     table.sort(order, function(a, b)
         if a.rank ~= b.rank then return a.rank < b.rank end
-        if a.rank == 1 and a.minLevel ~= b.minLevel then return a.minLevel < b.minLevel end
+        if a.rank == 1 and a.sortLevel ~= b.sortLevel then return a.sortLevel < b.sortLevel end
         if a.name == b.name then return false end
         return a.name < b.name
     end)
@@ -381,22 +461,37 @@ function ns.QuestSkillLine(questId)
 end
 
 -- Nil means the profession API could not be read. Callers then hide profession quests.
+-- The second table has the skill level of each profession.
 function ns.KnownProfessions()
     if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return nil end
-    local known = {}
+    local known, levels = {}, {}
     local slots = { GetProfessions() }
     for _, index in ipairs(slots) do
         if type(ns.Plain) == "function" then index = ns.Plain(index) end
         if type(index) == "number" then
             local result = { pcall(GetProfessionInfo, index) }
             if result[1] then
-                local skill = result[8]
-                if type(ns.Plain) == "function" then skill = ns.Plain(skill) end
-                if type(skill) == "number" and skill > 0 then known[skill] = true end
+                local level, skill = result[4], result[8]
+                if type(ns.Plain) == "function" then level, skill = ns.Plain(level), ns.Plain(skill) end
+                if type(skill) == "number" and skill > 0 then
+                    known[skill] = true
+                    if type(level) == "number" then levels[skill] = level end
+                end
             end
         end
     end
-    return known
+    return known, levels
+end
+
+-- The skill level a quest asks for and the profession, while the player is below it.
+function ns.QuestSkillShort(questId)
+    if type(ns.QuestCall) ~= "function" then return nil end
+    local need = ns.QuestCall(questId, "requiredSkill")
+    if type(need) ~= "table" or type(need[1]) ~= "number" or type(need[2]) ~= "number" then return nil end
+    local _, levels = ns.KnownProfessions()
+    local own = levels and levels[need[1]]
+    if not own or own >= need[2] then return nil end
+    return need[2], type(ns.ProfessionName) == "function" and ns.ProfessionName(need[1]) or "this profession"
 end
 
 function ns.FactionAllows(faction)
@@ -437,38 +532,31 @@ function ns.IsPicked(rootId)
     return type(picked) == "table" and picked[rootId] == true
 end
 
-local function catalogAnchor(row)
-    local anchor = row.rootId
-    if not row.logged then return anchor end
-    local live = ns.liveQuestIds or {}
-    for _, id in ipairs(row.ids or {}) do
-        if live[id] and not (type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)) then
-            return id
-        end
-    end
-    local handoff = ns.CharDB().handoff
-    if type(handoff) == "table" then
-        for _, id in ipairs(row.ids or {}) do
-            if handoff[id] ~= nil then return id end
-        end
-    end
-    return anchor
-end
-
+-- `anchor` is the quest that carries the settings of a row: the one in the log, or
+-- the first quest of a picked chain.
 function ns.CatalogRowIncluded(row)
     if type(row) ~= "table" or row.finished then return false end
-    if row.logged then
-        local anchor = catalogAnchor(row)
-        if type(ns.IsIncluded) == "function" and not ns.IsIncluded(anchor) then return false end
-        return true
-    end
+    if row.kind == "log" then return ns.IsIncluded(row.anchor) and true or false end
     return ns.IsPicked(row.rootId)
 end
 
+-- The quests of a picked chain. Quests in front of the picked one are versions this
+-- character cannot take, so the chain starts at the picked one.
 local function chainIdsOf(rootId)
     local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(rootId) or nil
-    if type(chain) == "table" and type(chain.ids) == "table" then return chain, chain.ids end
-    return nil, { rootId }
+    if type(chain) ~= "table" or type(chain.ids) ~= "table" then return nil, { rootId } end
+    if chain.ids[1] == rootId then return chain, chain.ids end
+    local ids = {}
+    for _, id in ipairs(chain.ids) do
+        if id == rootId or #ids > 0 then ids[#ids + 1] = id end
+    end
+    if #ids == 0 then return chain, chain.ids end
+    return chain, ids
+end
+
+function ns.PickedIds(rootId)
+    local _, ids = chainIdsOf(rootId)
+    return ids
 end
 
 function ns.PickedCovers(questId)
@@ -756,26 +844,48 @@ local function cachedChain(questId)
     return chain
 end
 
+-- A chain can begin with quests this character cannot take, such as the version for
+-- another race. It is listed from the first quest that can be taken, or from `keepId`.
+local function ownIds(ids, keepId)
+    local first
+    for index, id in ipairs(ids) do
+        if id == keepId or byId[id] then first = index break end
+    end
+    if not first or first == 1 then return ids end
+    local own = {}
+    for index = first, #ids do own[#own + 1] = ids[index] end
+    return own
+end
+
+-- `rootId` is the quest whose line a quest is listed on, and `chainIds` of that quest
+-- are the quests of the line. They are what picking it puts into the guide. Where a
+-- chain splits, a line follows only one way. Each other way gets a line of its own.
 local function linkRecord(record)
     local chain = cachedChain(record.id)
+    local ids = type(chain) == "table" and type(chain.ids) == "table" and ownIds(chain.ids) or { record.id }
     local root = record.id
-    if type(chain) == "table" and type(chain.ids) == "table" and type(chain.ids[1]) == "number" then
-        root = chain.ids[1]
-    end
-    record.rootId = root
-    local rootRecord = byId[root]
-    if rootRecord then
-        if type(chain) == "table" and type(chain.ids) == "table" then
-            rootRecord.chainIds = chain.ids
-        elseif root == record.id then
-            rootRecord.chainIds = { record.id }
+    for _, id in ipairs(ids) do
+        if byId[id] then
+            local line = ns.PickedIds(id)
+            local listed = false
+            for _, other in ipairs(line) do
+                if other == record.id then listed = true break end
+            end
+            if listed then root = id break end
         end
     end
+    local head = byId[root]
+    record.rootId = root
+    head.rootId = root
+    head.chainIds = ns.PickedIds(root)
+    local whole = cachedChain(root)
+    head.cut = type(whole) == "table" and type(whole.ids) == "table" and #head.chainIds < #whole.ids
 end
 
 local function ensureLinks()
     if linkedEpoch == chainEpoch then return end
     for _, record in ipairs(records) do linkRecord(record) end
+    for _, record in ipairs(records) do byId[record.rootId].rootId = record.rootId end
     linkedEpoch = chainEpoch
     linksDirty = false
 end
@@ -824,6 +934,7 @@ function ns.StartCatalog()
     end
     local ids = copyIds(source)
     records, byId = {}, {}
+    zoneLevels = {}
     ns.catalogRecords = records
     ns.catalogById = byId
     ns.catalogReady = false
@@ -850,8 +961,10 @@ function ns.StartCatalog()
                 if cursor > #records then
                     self:SetScript("OnUpdate", nil)
                     scanning = false
+                    readZoneRanges()
                     ns.catalogReady = true
                     ns.catalogProgress = 1
+                    for _, record in ipairs(records) do byId[record.rootId].rootId = record.rootId end
                     if linksDirty then
                         linkedEpoch = chainEpoch - 1
                         linksDirty = false
@@ -862,6 +975,7 @@ function ns.StartCatalog()
                     return
                 end
                 linkRecord(records[cursor])
+                noteZoneLevel(records[cursor])
                 cursor = cursor + 1
                 budget = budget - 1
             end
@@ -869,7 +983,7 @@ function ns.StartCatalog()
         local total = #ids + #records
         local done = phase == "read" and (cursor - 1) or (#ids + cursor - 1)
         ns.catalogProgress = total > 0 and (done / total) or 0
-        if ns.catalogPageShown and type(ns.RenderCatalog) == "function" then ns.RenderCatalog() end
+        if ns.catalogPageShown and type(ns.RenderCatalog) == "function" then ns.RenderCatalog(true) end
     end)
 end
 
@@ -897,12 +1011,16 @@ end
 local function memberRecord(questId)
     local record = byId[questId]
     if record then return record end
+    local function number(value)
+        return type(value) == "number" and value > 0 and value or 0
+    end
+    local zone = ns.QuestNumber(questId, "zoneOrSort")
     return {
         id = questId,
-        name = type(ns.QuestName) == "function" and ns.QuestName(questId) or ("Quest " .. questId),
-        level = 0,
-        requiredLevel = 0,
-        zone = 0,
+        name = ns.QuestName(questId) or ("Quest " .. questId),
+        level = number(ns.QuestNumber(questId, "questLevel")),
+        requiredLevel = number(ns.QuestRequiredLevel(questId)),
+        zone = type(zone) == "number" and zone or 0,
         skill = ns.QuestSkillLine(questId),
         exclusive = {},
     }
@@ -920,26 +1038,47 @@ local function zoneOf(record)
     return zone, dungeon
 end
 
-function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
-    if type(record) ~= "table" then return nil end
-    local ids = record.chainIds or { record.id }
-    local rootZone, rootDungeon = zoneOf(record)
-    local openId, names, blockedAt = nil, {}, nil
-    local remaining, stopped, lockedStart = false, false, false
-    for _, id in ipairs(ids) do
-        local member = memberRecord(id)
-        if not (type(ns.QuestHidden) == "function" and ns.QuestHidden(id)) then
-            names[#names + 1] = member.name or ("Quest " .. id)
+local function hiddenQuest(questId)
+    return type(ns.QuestHidden) == "function" and ns.QuestHidden(questId) and true or false
+end
+
+-- One line of a list, for a quest and its chain. `front` is the quest that stands for
+-- the chain: the one in the log, else the one to accept next, else the first open one.
+local function buildRow(ids, live, known, front)
+    if not front then
+        for _, id in ipairs(ids) do
+            if live[id] and not doneQuest(id) then front = id break end
         end
-        if not stopped and not doneQuest(id) then
-            if (type(ns.QuestHidden) == "function" and ns.QuestHidden(id))
-                or lockedOut(member, live) or not skillAllows(member.skill, known) then
-                if not openId then lockedStart = true end
-                blockedAt = blockedAt or id
+    end
+    if not front then
+        local handoff = ns.CharDB().handoff
+        if type(handoff) == "table" then
+            for _, id in ipairs(ids) do
+                if handoff[id] ~= nil and not doneQuest(id) then front = id break end
+            end
+        end
+    end
+    local frontIndex = 0
+    for index, id in ipairs(ids) do
+        if id == front then frontIndex = index break end
+    end
+    local openId, openIndex, blockedAt = nil, 1, nil
+    local names, stopped = {}, false
+    for index, id in ipairs(ids) do
+        local member = memberRecord(id)
+        local hidden = hiddenQuest(id)
+        if not hidden then names[#names + 1] = member.name end
+        if index == frontIndex then openId, openIndex = id, index end
+        if stopped or index < frontIndex then
+            -- Behind a stop nothing can be reached, and what is in front counts as done.
+        elseif index == frontIndex and live[id] then
+            -- Already accepted, so nothing it needed matters any more.
+        elseif not doneQuest(id) then
+            if hidden or lockedOut(member, live) or not skillAllows(member.skill, known) then
+                blockedAt = id
                 stopped = true
             else
-                openId = openId or id
-                remaining = true
+                if not openId then openId, openIndex = id, index end
                 if #ns.OutsideMissing(id, ids) > 0 then
                     blockedAt = id
                     stopped = true
@@ -947,86 +1086,125 @@ function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
             end
         end
     end
-    -- An exclusive or the wrong profession removes the chain. A finished chain hides only while that option is on.
-    if lockedStart and not openId then return nil end
-    if not remaining and hideDone then return nil end
-    if not openId then openId = ids[#ids] end
+    local finished = false
+    if not openId then
+        -- Nothing is left, or the rest is out of reach for good.
+        if blockedAt then return nil end
+        finished = true
+        openId, openIndex = ids[#ids], #ids
+    end
     local open = memberRecord(openId)
-    if not skillAllows(open.skill, known) then return nil end
-    local place = ns.CatalogPlacement(rootZone, rootDungeon)
-    local zoneLabel = place.name
-    if type(playerArea) == "number" then
-        local groupOf = ns.ZoneGroup
-        if not ns.ZoneMatches(rootZone, playerArea, rootDungeon, groupOf) then return nil end
-    end
-    local matched = ns.CatalogMatch(query, names, ids, zoneLabel)
-    if not matched and type(place.group) == "string" and place.group ~= zoneLabel then
-        matched = ns.CatalogMatch(query, nil, nil, place.group)
-    end
-    if not matched then return nil end
-    local openIndex = 1
-    for index, id in ipairs(ids) do
-        if id == openId then openIndex = index break end
-    end
-    local logged = false
-    for _, id in ipairs(ids) do
-        if type(live) == "table" and live[id] and not doneQuest(id) then logged = true break end
-    end
-    local handoff = ns.CharDB().handoff
-    if type(handoff) == "table" then
-        for _, id in ipairs(ids) do
-            if handoff[id] ~= nil then logged = true break end
-        end
-    end
-    local chain = cachedChain(record.id)
+    local chain = #ids > 1 and cachedChain(openId) or nil
     return {
-        rootId = record.id,
+        rootId = ids[1],
         openId = openId,
         openIndex = openIndex,
-        name = open.name or ("Quest " .. openId),
+        name = open.name,
         level = open.level or 0,
-        requiredLevel = open.requiredLevel or 0,
         ids = ids,
-        zoneId = rootZone,
-        groupName = place.name,
-        subgroup = place.group,
-        rank = place.rank,
-        dungeon = rootDungeon and true or false,
+        names = names,
         blockedAt = blockedAt,
-        logged = logged,
-        finished = not remaining,
+        finished = finished,
         branched = type(chain) == "table" and chain.branched or false,
         total = #ids,
-        searchOpen = type(query) == "string" and query:match("%S") ~= nil,
     }
 end
 
-function ns.CatalogRows()
+local function putPlace(row, place, zone, dungeon)
+    row.groupName = place.name
+    row.subgroup = place.group
+    row.rank = place.rank
+    row.placeId = place.zoneId
+    row.zoneId = zone
+    row.dungeon = dungeon
+    return row
+end
+
+local function rowMatches(row, query, playerArea)
+    if type(playerArea) == "number" and not ns.ZoneMatches(row.zoneId, playerArea, row.dungeon, ns.ZoneGroup) then
+        return false
+    end
+    return ns.CatalogMatch(query, row.names, row.ids, row.groupName)
+        or (type(row.subgroup) == "string" and ns.CatalogMatch(query, nil, nil, row.subgroup))
+end
+
+-- The first quest needs one that no version of this character can ever do.
+local function neverOpens(ids)
+    for _, need in ipairs(ns.OutsideNeeds(ids[1], ids)) do
+        if need.state == "missing" then
+            local possible = false
+            for _, id in ipairs(need.ids) do
+                for _, copy in ipairs(copiesOf(id)) do
+                    if byId[copy] then possible = true end
+                end
+            end
+            if not possible then return true end
+        end
+    end
+    return false
+end
+
+function ns.CatalogChainRow(record, live, known, query, playerArea, hideDone)
+    if type(record) ~= "table" then return nil end
+    local ids = record.chainIds or { record.id }
+    local row = buildRow(ids, live, known)
+    if not row or (row.finished and hideDone) then return nil end
+    local handoff = ns.CharDB().handoff
+    row.logged = not row.finished and (live[row.openId] or (type(handoff) == "table" and handoff[row.openId] ~= nil)) and true or false
+    if not row.logged then
+        if not skillAllows(memberRecord(row.openId).skill, known) then return nil end
+        if record.cut and row.openIndex == 1 and neverOpens(ids) then return nil end
+    end
+    row.kind = row.logged and "log" or "pick"
+    row.anchor = row.logged and row.openId or row.rootId
+    row.rootId = record.id
+    row.key = "quest:" .. record.id
+    local zone, dungeon = zoneOf(record)
+    putPlace(row, ns.CatalogPlacement(zone, dungeon), zone, dungeon)
+    if not rowMatches(row, query, playerArea) then return nil end
+    return row
+end
+
+local function liveIds()
+    return type(ns.liveQuestIds) == "table" and ns.liveQuestIds or {}
+end
+
+-- The map area of the player, or false when there is none to compare with.
+local function playerAreaId()
+    local location = type(ns.PlayerLocation) == "function" and ns.PlayerLocation() or nil
+    local area = type(location) == "table" and location.areaId or nil
+    return type(area) == "number" and area or false
+end
+
+-- `view` has the search text and the filters: books, query, thisZone, inGuide, hideDone.
+function ns.CatalogRows(view)
     if not ns.catalogReady then return nil end
     ensureLinks()
-    local db = ns.CharDB()
-    local hide = db.hideCompleted ~= false
-    local query = ns.catalogQuery or ""
-    local books = ns.catalogBooks and true or false
+    local books = view.books and true or false
     local playerArea = nil
     -- Every book belongs to the library's city, so the zone filter says nothing there.
-    if ns.catalogThisZone and not books then
-        if type(ns.PlayerLocation) == "function" then
-            local location = ns.PlayerLocation()
-            if type(location) == "table" then playerArea = location.areaId end
-        end
+    if view.thisZone and not books then
+        playerArea = playerAreaId()
         -- No map position means this zone matches nothing, rather than every quest.
-        if type(playerArea) ~= "number" then return {} end
+        if not playerArea then return {} end
     end
     local known = ns.KnownProfessions()
-    local live = type(ns.liveQuestIds) == "table" and ns.liveQuestIds or {}
-    local rows = {}
+    local live = liveIds()
+    local rows, seen = {}, {}
+    local function add(row)
+        if row and (not view.inGuide or ns.CatalogRowIncluded(row)) then rows[#rows + 1] = row end
+    end
     for _, record in ipairs(records) do
         if (record.rootId == record.id or record.rootId == nil) and ns.IsLibraryQuest(record.id) == books then
-            local row = ns.CatalogChainRow(record, live, known, query, playerArea, hide)
-            if row and (not ns.catalogInGuide or ns.CatalogRowIncluded(row)) then
-                rows[#rows + 1] = row
-            end
+            for _, id in ipairs(record.chainIds or { record.id }) do seen[id] = true end
+            add(ns.CatalogChainRow(record, live, known, view.query, playerArea, view.hideDone))
+        end
+    end
+    -- Quests in the log that no listed chain covers, such as repeatable ones.
+    for _, row in ipairs(ns.LogRows()) do
+        if not row.pending and not seen[row.openId] and ns.IsLibraryQuest(row.openId) == books then
+            row.key = "quest:" .. row.anchor
+            if rowMatches(row, view.query, playerArea) then add(row) end
         end
     end
     if books then
@@ -1035,6 +1213,299 @@ function ns.CatalogRows()
         return { { name = "Library Books", flat = true, rows = rows, groupOrder = {} } }
     end
     return ns.CatalogGroups(rows)
+end
+
+local function chainOrSelf(questId)
+    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(questId) or nil
+    if type(chain) == "table" and type(chain.ids) == "table" and #chain.ids > 0 then return chain.ids end
+    return { questId }
+end
+
+-- The quests on the line of a quest, the same on every tab, and the quest it is under.
+local function lineOf(questId)
+    if ns.catalogReady then
+        ensureLinks()
+        local record = byId[questId]
+        if record then return byId[record.rootId].chainIds, record.rootId end
+        local ids = ownIds(chainOrSelf(questId), questId)
+        return ids, ids[1]
+    end
+    local ids = chainOrSelf(questId)
+    return ids, ids[1]
+end
+
+-- The quests in the log, and the ones that have to be accepted next in their chain.
+function ns.LogRows()
+    local rows = {}
+    local live = liveIds()
+    local known = ns.KnownProfessions()
+    for _, quest in ipairs(ns.lastPlan and ns.lastPlan.quests or {}) do
+        -- A picked chain that has not begun is not in the log.
+        if not (quest.pending and ns.PickedCovers(quest.id)) then
+            local ids, rootId = lineOf(quest.id)
+            local row = buildRow(ids, live, known, quest.id)
+            if row then
+                row.rootId = rootId
+                row.kind = "log"
+                row.logged = true
+                row.pending = quest.pending and true or false
+                row.anchor = quest.id
+                row.openId = quest.id
+                row.name = quest.name or row.name
+                row.level = quest.level or row.level
+                row.known = quest.known
+                row.key = "log:" .. quest.id
+                putPlace(row, ns.QuestPlacement(quest.id, quest.zone))
+                rows[#rows + 1] = row
+            end
+        end
+    end
+    return rows
+end
+
+local function pickRow(rootId, live, known)
+    local _, ids = chainIdsOf(rootId)
+    local front
+    for index, id in ipairs(ids) do
+        if live[id] and not doneQuest(id) then
+            -- A quest in the log has its own line. Where several chains start with it,
+            -- that line shows only one of them, and this one goes on from there.
+            front = ids[index + 1]
+            if not front then return nil end
+            for _, other in ipairs(chainOrSelf(id)) do
+                if other == front then return nil end
+            end
+            break
+        end
+    end
+    local row = buildRow(ids, live, known, front)
+    if not row or row.finished then return nil end
+    row.kind = "pick"
+    row.anchor = rootId
+    row.rootId = rootId
+    row.key = "pick:" .. rootId
+    return putPlace(row, ns.QuestPlacement(row.openId))
+end
+
+-- Everything the guide has, plus the rows `kept` that were just unchecked.
+function ns.PlanRows(kept)
+    local rows, seen = {}, {}
+    local live = liveIds()
+    local known = ns.KnownProfessions()
+    for _, row in ipairs(ns.LogRows()) do
+        if ns.CatalogRowIncluded(row) or kept[row.key] then
+            rows[#rows + 1] = row
+            seen[row.key] = true
+        end
+    end
+    for _, rootId in ipairs(ns.PickedRoots()) do
+        local row = pickRow(rootId, live, known)
+        if row then
+            rows[#rows + 1] = row
+            seen[row.key] = true
+        end
+    end
+    for key, row in pairs(kept) do
+        if not seen[key] and not live[row.openId] and not doneQuest(row.openId) then rows[#rows + 1] = row end
+    end
+    return rows
+end
+
+function ns.ListGroups(rows, view)
+    local playerArea = nil
+    if view.thisZone then
+        playerArea = playerAreaId()
+        if not playerArea then return {} end
+    end
+    local shown = {}
+    for _, row in ipairs(rows) do
+        if rowMatches(row, view.query, playerArea) then shown[#shown + 1] = row end
+    end
+    return ns.CatalogGroups(shown)
+end
+
+-- Whether a stop outside the quests is in the player's zone.
+function ns.StopInZone(areaId)
+    local area = playerAreaId()
+    return area and ns.ZoneMatches(areaId, area, false, ns.ZoneGroup) or false
+end
+
+local PICK_STATE = { "tracked", "decided", "chain", "chainThrough", "chainOff", "acceptOnly", "handoff", "picked" }
+
+-- What the guide knows about a row, so that unchecking it can be taken back.
+function ns.SaveRowState(row)
+    local db = ns.CharDB()
+    local ids = {}
+    for _, id in ipairs(chainOrSelf(row.anchor)) do ids[id] = true end
+    ids[row.anchor] = true
+    for acceptId, fromId in pairs(type(db.handoff) == "table" and db.handoff or {}) do
+        if ids[acceptId] or ids[fromId] then ids[acceptId] = true end
+    end
+    local saved = { ids = ids }
+    for _, name in ipairs(PICK_STATE) do
+        saved[name] = {}
+        if type(db[name]) == "table" then
+            for id in pairs(ids) do saved[name][id] = db[name][id] end
+        end
+    end
+    return saved
+end
+
+function ns.RestoreRowState(saved)
+    local db = ns.CharDB()
+    for _, name in ipairs(PICK_STATE) do
+        if type(db[name]) == "table" then
+            for id in pairs(saved.ids) do db[name][id] = saved[name][id] end
+        end
+    end
+end
+
+-- Puts a quest of a chain into the guide, along with the quests before it.
+local function includeUpTo(anchor, questId)
+    local chain = ns.ChainInfo(anchor)
+    if not chain or questId == anchor then return end
+    local wantAt, cutAt
+    local cutoff = ns.ChainCutoff(anchor, chain)
+    for index, id in ipairs(chain.ids) do
+        if id == questId then wantAt = index end
+        if id == cutoff then cutAt = index end
+    end
+    if wantAt and cutAt and wantAt > cutAt then ns.AdjustChain(anchor, questId) end
+end
+
+-- Puts a quest of the log into the guide without the quests that follow it.
+function ns.IncludeLogQuest(anchor)
+    if ns.IsIncluded(anchor) then return end
+    ns.SetIncluded(anchor, true)
+    if ns.ChainInfo(anchor) then ns.SetChainFollowups(anchor, false) end
+end
+
+function ns.IncludeQuest(questId)
+    ensureLinks()
+    local record = byId[questId]
+    local root = record and record.rootId or questId
+    local ids = byId[root] and byId[root].chainIds or { questId }
+    local live, handoff = liveIds(), ns.CharDB().handoff
+    local anchor
+    if live[questId] then anchor = questId end
+    for _, id in ipairs(ids) do
+        if not anchor and not doneQuest(id) and (live[id] or (type(handoff) == "table" and handoff[id] ~= nil)) then anchor = id end
+    end
+    if anchor then
+        ns.IncludeLogQuest(anchor)
+        includeUpTo(anchor, questId)
+    elseif ns.IsPicked(root) then
+        anchor = root
+        includeUpTo(root, questId)
+    else
+        anchor = root
+        ns.IncludeThrough(root, questId)
+    end
+    if ns.IsAcceptOnly(questId) then ns.SetAcceptOnly(anchor, false) end
+end
+
+-- The quests that have to be added before the chain of a row can go on, in order.
+-- Where any one of several quests is enough, it takes the one that adds the fewest.
+function ns.NeededQuests(row)
+    if not ns.catalogReady or row.finished or not row.blockedAt then return {} end
+    ensureLinks()
+    local live = liveIds()
+    local known = ns.KnownProfessions()
+    local path = {}
+    local gather
+
+    local function copy(added)
+        local other = { set = {} }
+        for index, id in ipairs(added) do
+            other[index] = id
+            other.set[id] = true
+        end
+        return other
+    end
+
+    local function add(questId, added)
+        if path[questId] then return false end
+        if added.set[questId] then return true end
+        if live[questId] then
+            added[#added + 1] = questId
+            added.set[questId] = true
+            return true
+        end
+        local record = byId[questId]
+        local root = record and byId[record.rootId]
+        local ids = root and root.chainIds or { questId }
+        local first, last
+        for index, id in ipairs(ids) do
+            if live[id] and not doneQuest(id) then first = index end
+        end
+        for index, id in ipairs(ids) do
+            if not first and not doneQuest(id) then first = index end
+            if id == questId then last = index end
+        end
+        if not record or not first or not last or first > last then return false end
+        for index = first, last do
+            local member = byId[ids[index]]
+            if not live[ids[index]] and (not member or doneQuest(member.id) or hiddenQuest(member.id)
+                or not skillAllows(member.skill, known) or lockedOut(member, live)) then
+                return false
+            end
+        end
+        path[questId] = true
+        local ok = gather(ids, first, last, added)
+        path[questId] = nil
+        if not ok then return false end
+        for index = first, last do
+            local id = ids[index]
+            if not added.set[id] and not (guideCovers(id) and id ~= questId) then
+                added[#added + 1] = id
+                added.set[id] = true
+            end
+        end
+        return true
+    end
+
+    function gather(ids, first, last, added)
+        for index = first, last do
+            local id = ids[index]
+            if not doneQuest(id) and not live[id] then
+                for _, need in ipairs(ns.OutsideNeeds(id, ids)) do
+                    local met = need.state ~= "missing" or ns.NeedMatch(need, function(other) return added.set[other] end)
+                    if not met then
+                        local best
+                        for _, needId in ipairs(need.ids) do
+                            for _, other in ipairs(copiesOf(needId)) do
+                                local trial = copy(added)
+                                if other ~= id and add(other, trial) and (not best or #trial < #best) then best = trial end
+                            end
+                        end
+                        if not best then return false end
+                        for at = #added + 1, #best do added[at] = best[at] end
+                        added.set = best.set
+                    end
+                end
+            end
+        end
+        return true
+    end
+
+    local last = #row.ids
+    if ns.CatalogRowIncluded(row) then
+        local chain = ns.ChainInfo(row.anchor)
+        local cutoff = chain and ns.ChainCutoff(row.anchor, chain) or row.anchor
+        for index, id in ipairs(row.ids) do
+            if id == cutoff then last = index end
+        end
+    end
+    local added = { set = {} }
+    for index = row.openIndex, last do
+        path[row.ids[index]] = true
+    end
+    for index = row.openIndex, last do
+        local trial = copy(added)
+        if not gather(row.ids, index, index, trial) then break end
+        added = trial
+    end
+    return added
 end
 
 function ns.PickedRoots()

@@ -1,8 +1,5 @@
 local _, ns = ...
 
-local ROW_QUEST = 32
-local ZONE_GAP = 20
-local ZONE_HEADER = 28
 local ROW_STEP = 44
 local BACKDROP = {
     bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
@@ -23,14 +20,6 @@ end
 
 local DUNGEON_CODE = hexColor(DUNGEON_R, DUNGEON_G, DUNGEON_B)
 local GROUP_CODE = hexColor(GROUP_R, GROUP_G, GROUP_B)
-local CHAIN_CURRENT = hexColor(0.75, 0.48, 0.95)
-local CHAIN_DONE = hexColor(0.30, 0.55, 0.32)
-local CHAIN_NEXT = hexColor(0.70, 0.70, 0.70)
-local CHAIN_ACCEPT = hexColor(1, 0.10, 0.10)
-ns.ChainCurrentColor = CHAIN_CURRENT
-ns.ChainDoneColor = CHAIN_DONE
-ns.ChainNextColor = CHAIN_NEXT
-ns.ChainAcceptColor = CHAIN_ACCEPT
 
 local function levelPrefix(level, questId)
     if type(level) ~= "number" or level <= 0 or type(ns.LevelTone) ~= "function" then return "" end
@@ -867,6 +856,7 @@ local function stepRow(parent)
         else
             GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
         end
+        GameTooltip:AddLine("Right click shows it on My Plan.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -875,6 +865,7 @@ local function stepRow(parent)
     end)
     row:SetScript("OnMouseUp", function(_, button)
         if silent or not row.index or not row.stop then return end
+        if button == "RightButton" then ns.ShowStep(row.stop) end
         if button ~= "LeftButton" then return end
         if IsShiftKeyDown and IsShiftKeyDown() then
             if ns.RecalculateFromStep then ns.RecalculateFromStep(row.index) end
@@ -1247,11 +1238,14 @@ currentCard:SetScript("OnEnter", function()
     else
         GameTooltip:AddLine("Shift+Left click keeps this step as the start until it is done or removed.", 0.7, 0.7, 0.7, true)
     end
+    GameTooltip:AddLine("Right click shows it on My Plan.", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
 end)
 currentCard:SetScript("OnLeave", function() GameTooltip:Hide() end)
 currentCard:SetScript("OnMouseUp", function(_, button)
-    if silent or not currentCard.stop or button ~= "LeftButton" then return end
+    if silent or not currentCard.stop then return end
+    if button == "RightButton" then ns.ShowStep(currentCard.stop) end
+    if button ~= "LeftButton" then return end
     if IsShiftKeyDown and IsShiftKeyDown() then
         if ns.RecalculateFromStep then ns.RecalculateFromStep(currentCard.index) end
         return
@@ -1370,7 +1364,9 @@ local function ensureAsideCard(index)
     end)
     card.back:SetScript("OnLeave", function() GameTooltip:Hide() end)
     card:SetScript("OnMouseUp", function(_, button)
-        if silent or button ~= "LeftButton" or not card.stop then return end
+        if silent or not card.stop then return end
+        if button == "RightButton" then ns.ShowStep(card.stop) end
+        if button ~= "LeftButton" then return end
         if ns.OpenQuestLog then ns.OpenQuestLog(card.stop.questId) end
     end)
     asideCards[index] = card
@@ -1642,22 +1638,11 @@ quests.title:SetText("Plan Route")
 quests.subtitle:SetText("")
 ns.quests = quests
 
-local planPage = "Log"
-local logQuery = ""
+local planPage = "My Plan"
 local utilityQuery = ""
 local planTabButtons = {}
-local routeOpen = {}
 local customAreaId
 local customEditId
-
-local addAll = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
-addAll:SetSize(120, 22)
-addAll:SetPoint("TOPLEFT", 24, -70)
-addAll:SetText("Add all")
-bindTip(addAll, "Add all", "Puts every quest in the log into the guide. Follow-ups stay as you set them on each chain.")
-addAll:SetScript("OnClick", function()
-    if ns.SetAllQuests then ns.SetAllQuests(true) end
-end)
 
 local function planBody(name)
     local page = CreateFrame("Frame", name, quests)
@@ -1667,24 +1652,8 @@ local function planBody(name)
     return page
 end
 
-local routePage = planBody("ClearTheLogRoutePage")
 local utilityPage = planBody("ClearTheLogUtilityPage")
 local customPage = planBody("ClearTheLogCustomPage")
-
-local resetRoute = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
-resetRoute:SetSize(100, 22)
-resetRoute:SetPoint("TOPLEFT", 8, -2)
-resetRoute:SetText("Reset")
-bindTip(resetRoute, "Reset", "Clears every quest, utility stop, and custom step from the guide.")
-resetRoute:SetScript("OnClick", function()
-    if ns.ResetGuide then ns.ResetGuide() end
-end)
-local routeHint = routePage:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-routeHint:SetPoint("TOPLEFT", 8, -28)
-routeHint:SetPoint("RIGHT", routePage, "RIGHT", -8, 0)
-routeHint:SetJustifyH("LEFT")
-routeHint:SetText("Grouped by source. Not the travel order.")
-local routeScroll = scroller(routePage, "ClearTheLogRouteScroll", 0, -46, -18, 0)
 
 local utilitySearch = CreateFrame("EditBox", nil, utilityPage, "InputBoxTemplate")
 utilitySearch:SetHeight(20)
@@ -1813,59 +1782,12 @@ customStatus:SetJustifyH("LEFT")
 customStatus:SetText("")
 local customScroll = scroller(customPage, "ClearTheLogCustomScroll", 0, -80, -18, 0)
 
-local logSearch = CreateFrame("EditBox", nil, quests, "InputBoxTemplate")
-logSearch:SetHeight(20)
-logSearch:SetPoint("TOPLEFT", 28, -98)
-logSearch:SetPoint("TOPRIGHT", quests, "TOPRIGHT", -28, -98)
-logSearch:SetAutoFocus(false)
-logSearch:SetFontObject("GameFontHighlightSmall")
-logSearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-logSearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-local logSearchHint = logSearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-logSearchHint:SetPoint("LEFT", 6, 0)
-logSearchHint:SetText("At least 3 characters")
-logSearch:SetScript("OnEditFocusGained", function() logSearchHint:Hide() end)
-logSearch:SetScript("OnEditFocusLost", function()
-    logSearchHint:SetShown(logSearch:GetText() == "")
-end)
-logSearch:SetScript("OnTextChanged", function(self)
-    local nextQuery = ns.SearchText(self:GetText())
-    if nextQuery == logQuery then return end
-    logQuery = nextQuery
-    if ns.RenderQuests then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
-end)
-
-local questHint = quests:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-questHint:SetPoint("TOPLEFT", 24, -124)
-questHint:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
-questHint:SetJustifyH("LEFT")
-questHint:SetWordWrap(true)
-questHint:SetText("Check a quest to put it in the guide. Toggle all turns every later quest in its chain on or off.")
-
-local questScroll = scroller(quests, "ClearTheLogQuestScroll", 16, -168, -34, 36)
-local questStatus = quests:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-questStatus:SetPoint("BOTTOMLEFT", 24, 16)
-questStatus:SetPoint("RIGHT", quests, "RIGHT", -24, 0)
-questStatus:SetJustifyH("LEFT")
-
 local layoutTabs
 
 local function showPlanPage(name, reread)
     planPage = name
-    local log = name == "Log"
-    local books = name == "Library Books (wip)"
-    local catalog = name == "Quests" or books
-    local route = name == "Current Route"
     local utility = name == "Utility"
     local custom = name == "Custom"
-    addAll:SetShown(log)
-    logSearch:SetShown(log)
-    if not log then logSearch:ClearFocus() end
-    logSearchHint:SetShown(log and logSearch:GetText() == "" and not logSearch:HasFocus())
-    questHint:SetShown(log)
-    questScroll:SetShown(log)
-    questStatus:SetShown(log)
-    routePage:SetShown(route)
     utilityPage:SetShown(utility)
     if not utility then utilitySearch:ClearFocus() end
     utilitySearchHint:SetShown(utility and utilitySearch:GetText() == "" and not utilitySearch:HasFocus())
@@ -1875,16 +1797,11 @@ local function showPlanPage(name, reread)
         if customY.ClearFocus then customY:ClearFocus() end
         if customDesc.ClearFocus then customDesc:ClearFocus() end
     end
-    if ns.SetCatalogShown then ns.SetCatalogShown(catalog, books) end
-    if catalog and ns.StartCatalog then ns.StartCatalog() end
-    if name == "Log" then
-        if ns.RenderQuests and (ns.lastPlan or ns.lastErr) then
-            ns.RenderQuests(ns.lastPlan, ns.lastErr)
-        end
-        if reread and ns.RequestRefresh then ns.RequestRefresh("log") end
-    end
-    if catalog and ns.RenderCatalog then ns.RenderCatalog() end
-    if route and ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
+    -- The list tabs share one page, see Browse.lua.
+    if ns.ShowList then ns.ShowList(name) end
+    if ns.StartCatalog and not utility and not custom and quests:IsShown() then ns.StartCatalog() end
+    if name == "Log" and reread and ns.RequestRefresh then ns.RequestRefresh("log") end
+    if ns.RenderCatalog then ns.RenderCatalog() end
     if utility and ns.RenderUtility then ns.RenderUtility() end
     if custom and ns.RenderCustom then ns.RenderCustom() end
     if layoutTabs then layoutTabs() end
@@ -2023,7 +1940,7 @@ customCancel:SetScript("OnClick", function()
 end)
 
 local TAB_SHORT = {
-    ["Current Route"] = { "Route", 64 },
+    ["My Plan"] = { "Plan", 52 },
     Log = { "Log", 44 },
     Quests = { "Quests", 70 },
     ["Library Books (wip)"] = { "Books", 60 },
@@ -2053,12 +1970,12 @@ layoutTabs = function()
 end
 
 for _, tab in ipairs({
-    { "Current Route", 124 },
-    { "Log", 52 },
+    { "My Plan", 74 },
+    { "Log", 48 },
     { "Quests", 70 },
-    { "Library Books (wip)", 146 },
     { "Utility", 70 },
     { "Custom", 70 },
+    { "Library Books (wip)", 146 },
 }) do
     local name, width = tab[1], tab[2]
     local button = CreateFrame("Button", nil, quests, "UIPanelButtonTemplate")
@@ -2070,21 +1987,11 @@ for _, tab in ipairs({
     planTabButtons[#planTabButtons + 1] = button
 end
 quests:SetScript("OnSizeChanged", function() layoutTabs() end)
-showPlanPage("Log")
-local questRows = {}
-local questHeaders = {}
-local questEmpty = questScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-questEmpty:SetPoint("TOPLEFT", questScroll.child, "TOPLEFT", 4, 0)
-questEmpty:SetJustifyH("LEFT")
-questEmpty:Hide()
+showPlanPage("My Plan")
 
-local ROW_CHAIN = 24
-local chainRows = {}
--- Nil means expanded. False means the player collapsed this chain.
-local openChains = {}
-
-local function chainExpanded(questId)
-    return openChains[questId] ~= false
+function ns.ShowPlanPage(name)
+    if not quests:IsShown() then quests:Show() end
+    if planPage ~= name then showPlanPage(name) end
 end
 
 local function addArea(questId)
@@ -2092,64 +1999,6 @@ local function addArea(questId)
     local zone = ns.ObjectiveZoneLabel(questId)
     if type(zone) ~= "string" or zone == "" or zone == "No zone" then return end
     GameTooltip:AddLine("Area: " .. zone, 0.8, 0.85, 1, true)
-end
-
-local buildingQuestTip = false
-
-local function showQuestTip(row, owner)
-    if not row or not row.questId or buildingQuestTip then return end
-    if ns.QuestBlurb then ns.QuestBlurb(row.questId) end
-    ns.KeepQuestTip(row.questId, function()
-        showQuestTip(row, owner)
-    end)
-    buildingQuestTip = true
-    GameTooltip:SetOwner(owner or row, "ANCHOR_RIGHT")
-    GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
-    if row.chainText then GameTooltip:AddLine(row.chainText, 1, 0.82, 0) end
-    ns.AddQuestDetails(row.questId, row.objectives)
-    if row.known == false then GameTooltip:AddLine("Not in QuestieDB.", 0.8, 0.8, 0.8) end
-    if row.pending then
-        GameTooltip:AddLine("Accept this quest to continue the chain.", 1, 0.35, 0.35, true)
-        GameTooltip:AddLine("Uncheck to remove this chain from the guide and the quest list.", 0.7, 0.7, 0.7, true)
-    end
-    if row.chainText then
-        GameTooltip:AddLine("Expand the chain to choose follow-ups.", 0.7, 0.7, 0.7, true)
-    end
-    GameTooltip:Show()
-    buildingQuestTip = false
-end
-
-local function showChainTip(row, owner)
-    if not row or not row.memberId or buildingQuestTip then return end
-    if ns.QuestBlurb then ns.QuestBlurb(row.memberId) end
-    ns.KeepQuestTip(row.memberId, function()
-        showChainTip(row, owner)
-    end)
-    buildingQuestTip = true
-    GameTooltip:SetOwner(owner or row, "ANCHOR_RIGHT")
-    GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
-    if type(row.level) == "number" and row.level > 0 and type(ns.LevelTone) == "function" then
-        local r, g, b = ns.LevelTone(row.level)
-        if r then GameTooltip:AddLine("Level " .. row.level, r, g, b) end
-    end
-    ns.AddQuestDetails(row.memberId, questObjectives(row.memberId))
-    if row.role == "followup" then
-        if row.included then
-            GameTooltip:AddLine("Uncheck to drop this quest and every quest after it.", 0.8, 0.8, 0.8, true)
-        else
-            GameTooltip:AddLine("Check to include every quest through this one.", 0.8, 0.8, 0.8, true)
-        end
-    elseif row.role == "current" then
-        if row.pendingAccept then
-            GameTooltip:AddLine("Accept this quest to continue the chain.", 1, 0.35, 0.35, true)
-        else
-            GameTooltip:AddLine("This is the quest in your log.", 0.8, 0.8, 0.8, true)
-        end
-    else
-        GameTooltip:AddLine("Earlier in the chain.", 0.8, 0.8, 0.8, true)
-    end
-    GameTooltip:Show()
-    buildingQuestTip = false
 end
 
 -- Quests outside this chain that unlock it, and how far each one is.
@@ -2183,7 +2032,7 @@ end
 
 function ns.AddQuestDetails(questId, objectives)
     if type(questId) ~= "number" then return end
-    addQuestBody(questId, objectives)
+    addQuestBody(questId, questObjectives(questId, objectives))
     addContacts(questId)
     addArea(questId)
     addQuestKind(questId)
@@ -2191,6 +2040,12 @@ function ns.AddQuestDetails(questId, objectives)
         local required = ns.QuestRequiredLevel and ns.QuestRequiredLevel(questId)
         if type(required) == "number" then
             GameTooltip:AddLine("Needs level " .. required .. " to accept.", 1, 0.5, 0.25, true)
+        end
+    end
+    if not ns.IsQuestDone(questId) and not (type(ns.liveQuestIds) == "table" and ns.liveQuestIds[questId]) then
+        local skill, profession = ns.QuestSkillShort(questId)
+        if skill then
+            GameTooltip:AddLine("Needs skill " .. skill .. " in " .. profession .. " to accept.", 1, 0.5, 0.25, true)
         end
     end
     ns.AddQuestNeeds(questId)
@@ -2206,471 +2061,6 @@ function ns.ReleaseQuestTip()
     ns.tipRebuild = nil
     GameTooltip:Hide()
 end
-
-local function hideQuestTip()
-    ns.ReleaseQuestTip()
-end
-
-local function paintExpand(button, open)
-    local base = open and "Interface\\Buttons\\UI-MinusButton-" or "Interface\\Buttons\\UI-PlusButton-"
-    button:SetNormalTexture(base .. "UP")
-    button:SetPushedTexture(base .. "DOWN")
-    button:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight")
-end
-
-local function chainMemberText(member, finished, accepting)
-    local tone = CHAIN_NEXT
-    if accepting and member.role == "current" then
-        tone = CHAIN_ACCEPT
-    elseif member.role == "current" then
-        tone = CHAIN_CURRENT
-    elseif finished then
-        tone = CHAIN_DONE
-    end
-    return member.index .. ".  " .. levelPrefix(member.level, member.id) .. tone .. (member.name or "Quest") .. "|r"
-end
-
-local function tintCheck(check, r, g, b)
-    for _, name in ipairs({ "GetNormalTexture", "GetPushedTexture", "GetCheckedTexture" }) do
-        local getter = check[name]
-        local texture = type(getter) == "function" and getter(check) or nil
-        if texture and texture.SetVertexColor then texture:SetVertexColor(r, g, b) end
-    end
-end
-
-local function chainMemberRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_CHAIN)
-
-    row.shade = row:CreateTexture(nil, "BACKGROUND")
-    row.shade:SetAllPoints()
-    row.shade:SetColorTexture(1, 0.82, 0, 0.06)
-
-    row.rail = row:CreateTexture(nil, "ARTWORK")
-    row.rail:SetPoint("TOPLEFT", 22, 0)
-    row.rail:SetPoint("BOTTOMLEFT", 22, 0)
-    row.rail:SetWidth(2)
-    row.rail:SetColorTexture(1, 0.82, 0, 0.55)
-
-    row.check = CreateFrame("CheckButton", nil, row)
-    row.check:SetSize(22, 22)
-    row.check:SetPoint("LEFT", 30, 0)
-    styleCheck(row.check)
-    if row.check.SetMotionScriptsWhileDisabled then row.check:SetMotionScriptsWhileDisabled(true) end
-    row.check:SetScript("OnClick", function(self)
-        if silent or row.done or row.role ~= "followup" or not row.logQuestId or not row.memberId then
-            if row.role == "current" then
-                self:SetChecked(row.parentIncluded and true or false)
-            else
-                self:SetChecked(row.done and true or false)
-            end
-            return
-        end
-        if ns.AdjustChain then ns.AdjustChain(row.logQuestId, row.memberId) end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-    end)
-    row.check:SetScript("OnEnter", function(self)
-        showChainTip(row, self)
-    end)
-    row.check:SetScript("OnLeave", hideQuestTip)
-
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.name:SetJustifyH("LEFT")
-    clip(row.name)
-
-    row.hit = CreateFrame("Button", nil, row)
-    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-    row.hit:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
-    row.hit:SetScript("OnClick", function()
-        if silent or row.role ~= "followup" then return end
-        row.check:Click()
-    end)
-    row.hit:SetScript("OnEnter", function()
-        row.check:GetScript("OnEnter")(row.check)
-    end)
-    row.hit:SetScript("OnLeave", hideQuestTip)
-    return row
-end
-
-local function questRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_QUEST)
-    row:EnableMouse(true)
-    row:SetScript("OnEnter", function() showQuestTip(row, row) end)
-    row:SetScript("OnLeave", hideQuestTip)
-
-    row.shade = row:CreateTexture(nil, "BACKGROUND")
-    row.shade:SetAllPoints()
-    row.shade:SetColorTexture(1, 1, 1, 0.04)
-
-    row.check = CreateFrame("CheckButton", nil, row)
-    row.check:SetSize(24, 24)
-    row.check:SetPoint("LEFT", 2, 0)
-    styleCheck(row.check)
-    row.check:SetScript("OnClick", function(self)
-        if silent or not row.questId then return end
-        local on = self:GetChecked() and true or false
-        if row.pending and not on and type(ns.DropQuestLine) == "function" then
-            ns.DropQuestLine(row.questId)
-            return
-        end
-        ns.SetIncluded(row.questId, on)
-        ns.RequestRefresh("manual")
-    end)
-    row.check:SetScript("OnEnter", function(self)
-        showQuestTip(row, self)
-    end)
-    row.check:SetScript("OnLeave", hideQuestTip)
-
-    row.expand = CreateFrame("Button", nil, row)
-    row.expand:SetSize(18, 18)
-    row.expand:SetPoint("RIGHT", -6, 0)
-    row.expand:SetScript("OnClick", function()
-        if silent or not row.questId then return end
-        if logQuery:match("%S") then return end
-        if chainExpanded(row.questId) then
-            openChains[row.questId] = false
-        else
-            openChains[row.questId] = nil
-        end
-        if ns.RenderQuests then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
-    end)
-    row.expand:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(chainExpanded(row.questId) and "Hide chain" or "Show chain", 1, 0.82, 0)
-        GameTooltip:AddLine("Opens every quest in this chain. Check the follow-ups you want in the route.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    row.expand:SetScript("OnLeave", hideQuestTip)
-    paintExpand(row.expand, false)
-    row.expand:Hide()
-
-    row.chainLabel = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
-    row.chainLabel:SetWidth(48)
-    row.chainLabel:SetJustifyH("RIGHT")
-    row.chainLabel:Hide()
-
-    row.toggleAll = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.toggleAll:SetSize(100, 20)
-    row.toggleAll:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
-    row.toggleAll:SetText("Toggle all")
-    local toggleLabel = row.toggleAll:GetFontString()
-    if toggleLabel then toggleLabel:SetFontObject("GameFontHighlightSmall") end
-    row.toggleAll:SetScript("OnClick", function()
-        if silent or not row.questId then return end
-        if ns.ToggleChainFollowups then ns.ToggleChainFollowups(row.questId) end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-    end)
-    row.toggleAll:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Toggle all", 1, 0.82, 0)
-        local chain = ns.ChainInfo and row.questId and ns.ChainInfo(row.questId)
-        local hasLater = chain and type(chain.index) == "number" and type(chain.total) == "number" and chain.index < chain.total
-        if not hasLater then
-            GameTooltip:AddLine("This quest has no later quests.", 1, 1, 1, true)
-        else
-            local allOn = ns.AllFollowupsIncluded and ns.AllFollowupsIncluded(row.questId)
-            if allOn then
-                GameTooltip:AddLine("Turns off every later quest in this chain.", 1, 1, 1, true)
-            else
-                GameTooltip:AddLine("Turns on every later quest in this chain.", 1, 1, 1, true)
-            end
-            GameTooltip:AddLine("The quest in your log stays as it is.", 0.8, 0.8, 0.8, true)
-        end
-        GameTooltip:Show()
-    end)
-    row.toggleAll:SetScript("OnLeave", hideQuestTip)
-    row.toggleAll:Hide()
-
-    row.acceptOnly = CreateFrame("CheckButton", nil, row)
-    row.acceptOnly:SetSize(18, 18)
-    row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
-    styleCheck(row.acceptOnly)
-    row.acceptOnly:SetScript("OnClick", function(self)
-        if silent or row.acceptOnlyLock or not row.questId then return end
-        if ns.SetAcceptOnly then ns.SetAcceptOnly(row.questId, self:GetChecked() and true or false) end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-    end)
-    row.acceptOnly:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Accept only", 1, 0.82, 0)
-        GameTooltip:AddLine("The last quest included is accepted, and its objectives are left out.", 1, 1, 1, true)
-        GameTooltip:AddLine("Quests before that one are still completed. Including a later quest moves this there.", 0.8, 0.8, 0.8, true)
-        GameTooltip:AddLine("If that quest is already in your log, the guide leaves it out until you clear this.", 0.8, 0.8, 0.8, true)
-        GameTooltip:Show()
-    end)
-    row.acceptOnly:SetScript("OnLeave", hideQuestTip)
-    row.acceptOnly:Hide()
-
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    clip(row.name)
-
-    row.hit = CreateFrame("Button", nil, row)
-    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-    row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-    row.hit:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-    row.hit:SetScript("OnClick", function()
-        if silent or not row.questId then return end
-        if row.pending and ns.IsIncluded(row.questId) and type(ns.DropQuestLine) == "function" then
-            ns.DropQuestLine(row.questId)
-            return
-        end
-        ns.SetIncluded(row.questId, not ns.IsIncluded(row.questId))
-        ns.RequestRefresh("manual")
-    end)
-    row.hit:SetScript("OnEnter", function()
-        showQuestTip(row, row.hit)
-    end)
-    row.hit:SetScript("OnLeave", hideQuestTip)
-    return row
-end
-
-local function grouped(quests)
-    local order, buckets = {}, {}
-    for _, quest in ipairs(quests or {}) do
-        local zone = quest.zone or "No zone"
-        if zone == "" then zone = "No zone" end
-        if not buckets[zone] then
-            buckets[zone] = {}
-            order[#order + 1] = zone
-        end
-        local list = buckets[zone]
-        list[#list + 1] = quest
-    end
-    table.sort(order, function(a, b)
-        if a == b then return false end
-        if a == "No zone" then return false end
-        if b == "No zone" then return true end
-        return a < b
-    end)
-    local groups = {}
-    for _, zone in ipairs(order) do
-        local list = buckets[zone]
-        table.sort(list, function(a, b)
-            local left, right = a.level or 0, b.level or 0
-            if left ~= right then return left < right end
-            return (a.name or "") < (b.name or "")
-        end)
-        groups[#groups + 1] = { zone = zone, quests = list }
-    end
-    return groups
-end
-
-local function logQuestMatches(quest)
-    local names = { quest.name }
-    local ids = { quest.id }
-    local chain = quest.chain
-    if type(chain) == "table" and type(chain.ids) == "table" then
-        for _, id in ipairs(chain.ids) do
-            ids[#ids + 1] = id
-            if type(ns.QuestName) == "function" then
-                local name = ns.QuestName(id)
-                if type(name) == "string" and name ~= "" then names[#names + 1] = name end
-            end
-        end
-    end
-    if type(ns.CatalogMatch) ~= "function" then return true end
-    return ns.CatalogMatch(logQuery, names, ids, quest.zone)
-end
-
-local function fillQuests(plan)
-    local list = plan and plan.quests or {}
-    local searching = logQuery:match("%S") ~= nil
-    local shownList = list
-    if searching then
-        shownList = {}
-        for _, quest in ipairs(list) do
-            if logQuestMatches(quest) then shownList[#shownList + 1] = quest end
-        end
-    end
-    local groups = grouped(shownList)
-    local y, usedRows, usedHeaders, usedChain = 0, 0, 0, 0
-    local child = questScroll.child
-
-    if #list == 0 then
-        questEmpty:SetText(plan and "No quests in the log." or (ns.lastErr or ""))
-        questEmpty:Show()
-        y = 24
-    elseif #shownList == 0 then
-        questEmpty:SetText("No quests match.")
-        questEmpty:Show()
-        y = 24
-    else
-        questEmpty:Hide()
-    end
-
-    for index, group in ipairs(groups) do
-        if index > 1 then y = y + ZONE_GAP end
-        usedHeaders = usedHeaders + 1
-        local header = questHeaders[usedHeaders]
-        if not header then
-            header = child:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-            header:SetJustifyH("LEFT")
-            questHeaders[usedHeaders] = header
-        end
-        header:ClearAllPoints()
-        header:SetPoint("TOPLEFT", child, "TOPLEFT", 4, -y)
-        header:SetPoint("RIGHT", child, "RIGHT", -8, 0)
-        header:SetText(group.zone)
-        header:Show()
-        y = y + ZONE_HEADER
-
-        for _, quest in ipairs(group.quests) do
-            usedRows = usedRows + 1
-            local row = questRows[usedRows]
-            if not row then
-                row = questRow(child)
-                questRows[usedRows] = row
-            end
-            row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
-            row:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-            row:Show()
-            row.questId = quest.id
-            row.pending = quest.pending and true or false
-            row.known = quest.known
-            row.dungeon = quest.dungeon
-            row.tipName = quest.name
-            row.objectives = quest.objectives
-            row.shade:SetShown(usedRows % 2 == 0)
-
-            local chain = quest.chain
-            local opened = chain and (searching or chainExpanded(quest.id)) or false
-            row.chainText = chain and string.format("Chain %d/%d", chain.index, chain.total) or nil
-            if chain then
-                row.expand:Show()
-                paintExpand(row.expand, opened)
-                row.chainLabel:SetText(string.format("%d/%d", chain.index, chain.total))
-                row.chainLabel:Show()
-                if quest.included then
-                    row.chainLabel:SetTextColor(1, 0.82, 0)
-                else
-                    row.chainLabel:SetTextColor(0.45, 0.45, 0.45)
-                end
-            else
-                row.expand:Hide()
-                row.chainLabel:SetText("")
-                row.chainLabel:Hide()
-                openChains[quest.id] = nil
-            end
-
-            local armed = ns.AcceptOnlyArmed and ns.AcceptOnlyArmed(quest.id) or false
-            row.name:ClearAllPoints()
-            row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-            row.hit:ClearAllPoints()
-            row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-            row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-            row.toggleAll:ClearAllPoints()
-            row.acceptOnly:ClearAllPoints()
-            row.toggleAll:Show()
-            row.acceptOnly:Show()
-            row.acceptOnlyLock = true
-            row.acceptOnly:SetChecked(armed and true or false)
-            row.acceptOnlyLock = false
-            if chain then
-                row.toggleAll:SetPoint("RIGHT", row.chainLabel, "LEFT", -4, 0)
-            else
-                row.toggleAll:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-            end
-            row.acceptOnly:SetPoint("RIGHT", row.toggleAll, "LEFT", -2, 0)
-            row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
-            row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
-            local ready = (quest.complete and not quest.pending) and "  |cff40ff40- done -|r" or ""
-            local titleColor = quest.pending and CHAIN_ACCEPT or "|cffffffff"
-            row.name:SetTextColor(1, 1, 1)
-            row.name:SetAlpha(1)
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
-            row.check:SetChecked(quest.included and true or false)
-            y = y + ROW_QUEST
-
-            if opened then
-                local view = ns.ChainView and ns.ChainView(quest.id)
-                for _, member in ipairs(view and view.members or {}) do
-                    usedChain = usedChain + 1
-                    local childRow = chainRows[usedChain]
-                    if not childRow then
-                        childRow = chainMemberRow(child)
-                        chainRows[usedChain] = childRow
-                    end
-                    childRow:ClearAllPoints()
-                    childRow:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
-                    childRow:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-                    childRow:Show()
-                    childRow.logQuestId = quest.id
-                    childRow.memberId = member.id
-                    childRow.role = member.role
-                    childRow.pendingAccept = quest.pending and member.role == "current" or false
-                    childRow.parentIncluded = quest.included and true or false
-                    childRow.included = member.included and true or false
-                    childRow.level = member.level
-                    childRow.dungeon = member.dungeon
-                    childRow.tipName = member.name
-                    local finished = member.role == "past"
-                    if not finished and member.role ~= "current" and ns.IsQuestDone and ns.IsQuestDone(member.id) then
-                        finished = true
-                    end
-                    childRow.done = finished
-                    childRow.name:SetTextColor(1, 1, 1)
-                    childRow.name:SetText(chainMemberText(member, finished, childRow.pendingAccept))
-                    if member.role == "current" then
-                        childRow.check:Enable()
-                        childRow.check:SetChecked(quest.included and true or false)
-                        childRow.check:Disable()
-                        childRow.check:SetAlpha(1)
-                        tintCheck(childRow.check, 1, 1, 1)
-                    elseif finished then
-                        childRow.check:Disable()
-                        childRow.check:SetAlpha(1)
-                        tintCheck(childRow.check, 0.55, 0.55, 0.55)
-                        childRow.check:SetChecked(true)
-                    else
-                        childRow.check:Enable()
-                        childRow.check:SetAlpha(1)
-                        tintCheck(childRow.check, 1, 1, 1)
-                        childRow.check:SetChecked(member.included and true or false)
-                    end
-                    y = y + ROW_CHAIN
-                end
-            end
-        end
-    end
-
-    for index = usedHeaders + 1, #questHeaders do questHeaders[index]:Hide() end
-    for index = usedRows + 1, #questRows do questRows[index]:Hide() end
-    for index = usedChain + 1, #chainRows do chainRows[index]:Hide() end
-    fit(questScroll, math.max(y, 1))
-
-    local included = 0
-    for _, quest in ipairs(list) do
-        if quest.included then included = included + 1 end
-    end
-    if plan then
-        questStatus:SetText(string.format("%d of %d quests in the guide", included, #list))
-    else
-        questStatus:SetText("")
-    end
-end
-
-function ns.RenderQuests(plan, err)
-    silent = true
-    fillQuests(plan)
-    if err and err ~= "" and (not plan) then
-        questStatus:SetText(err)
-    end
-    silent = false
-end
-
-local routeRows = {}
-local routeMembers = {}
-local routeHeaders = {}
-local routeVisits = {}
-local routeEmpty = routeScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-routeEmpty:SetPoint("TOPLEFT", routeScroll.child, "TOPLEFT", 4, 0)
-routeEmpty:SetJustifyH("LEFT")
-routeEmpty:Hide()
 
 local utilitySelects = {}
 local utilityEmpty = utilityScroll.child:CreateFontString(nil, "ARTWORK", "GameFontDisable")
@@ -2690,33 +2080,24 @@ local function smallText(button)
     if font then font:SetFontObject("GameFontHighlightSmall") end
 end
 
-do
-    local child = routeScroll.child
-    local row = CreateFrame("Frame", nil, child)
+-- The step the guide starts at, listed on My Plan.
+function ns.PlanStartRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
     row:SetHeight(26)
-    row:Hide()
-    local name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    name:SetPoint("LEFT", 12, 0)
-    name:SetJustifyH("LEFT")
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", 12, 0)
+    clip(row.name)
     local remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
     remove:SetSize(64, 18)
     remove:SetPoint("RIGHT", -4, 0)
     remove:SetText("Remove")
     smallText(remove)
-    name:SetPoint("RIGHT", remove, "LEFT", -6, 0)
+    row.name:SetPoint("RIGHT", remove, "LEFT", -6, 0)
     remove:SetScript("OnClick", function()
-        if silent or not ns.SetGuideStart then return end
-        ns.SetGuideStart(nil)
+        if not silent and ns.SetGuideStart then ns.SetGuideStart(nil) end
     end)
-    remove:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Remove start", 1, 0.82, 0)
-        GameTooltip:AddLine("The guide no longer starts at this step.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    remove:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    routePage.startRow = row
-    routePage.startName = name
+    bindTip(remove, "Remove start", "The guide no longer starts at this step.")
+    return row
 end
 
 local function takeLine(pool, used, parent, y, indent, text, fontObject)
@@ -2736,192 +2117,11 @@ local function takeLine(pool, used, parent, y, indent, text, fontObject)
     return used
 end
 
-local function chainIdsOf(root)
-    local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(root) or nil
-    if chain and type(chain.ids) == "table" and #chain.ids > 0 then return chain.ids end
-    return { root }
-end
-
-local function memberRootMap()
-    local map = {}
-    if type(ns.PickedRoots) ~= "function" then return map end
-    for _, root in ipairs(ns.PickedRoots()) do
-        map[root] = root
-        for _, id in ipairs(chainIdsOf(root)) do map[id] = root end
-    end
-    return map
-end
-
 local function areaZoneName(areaId)
     if type(ns.ZoneName) ~= "function" then return nil end
     local name = ns.ZoneName(areaId)
     if type(name) == "string" and name ~= "" and name ~= "No zone" then return name end
     return nil
-end
-
-local function questZoneName(questId)
-    if type(ns.QuestNumber) == "function" then
-        local area = ns.QuestNumber(questId, "zoneOrSort")
-        local name = areaZoneName(area)
-        if name then return name end
-    end
-    return "No zone"
-end
-
-local function firstOpenId(ids)
-    for index, id in ipairs(ids) do
-        if not (type(ns.IsQuestDone) == "function" and ns.IsQuestDone(id)) then
-            return id, index
-        end
-    end
-    return ids[#ids], #ids
-end
-
-local function dropRouteQuest(row)
-    if row.mode == "pick" then
-        if ns.SetPicked then ns.SetPicked(row.anchor or row.questId, false) end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-        return
-    end
-    if row.pending and type(ns.DropQuestLine) == "function" and ns.IsIncluded(row.questId) then
-        ns.DropQuestLine(row.questId)
-        return
-    end
-    if ns.SetIncluded then ns.SetIncluded(row.questId, false) end
-    if ns.RequestRefresh then ns.RequestRefresh("manual") end
-end
-
-local function routeQuestRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_QUEST)
-    row:EnableMouse(true)
-    row.shade = row:CreateTexture(nil, "BACKGROUND")
-    row.shade:SetAllPoints()
-    row.shade:SetColorTexture(1, 1, 1, 0.04)
-    row.check = CreateFrame("CheckButton", nil, row)
-    row.check:SetSize(24, 24)
-    row.check:SetPoint("LEFT", 2, 0)
-    styleCheck(row.check)
-    row.check:SetScript("OnClick", function(self)
-        if silent or not row.questId then return end
-        if self:GetChecked() then return end
-        dropRouteQuest(row)
-    end)
-    row.expand = CreateFrame("Button", nil, row)
-    row.expand:SetSize(18, 18)
-    row.expand:SetPoint("RIGHT", -6, 0)
-    row.expand:SetScript("OnClick", function()
-        if silent or not row.openKey then return end
-        if routeOpen[row.openKey] == false then
-            routeOpen[row.openKey] = nil
-        else
-            routeOpen[row.openKey] = false
-        end
-        if ns.RenderRoute then ns.RenderRoute(ns.lastPlan, ns.lastErr) end
-    end)
-    paintExpand(row.expand, false)
-    row.chainLabel = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -2, 0)
-    row.chainLabel:SetWidth(48)
-    row.chainLabel:SetJustifyH("RIGHT")
-    row.acceptOnly = CreateFrame("CheckButton", nil, row)
-    row.acceptOnly:SetSize(18, 18)
-    styleCheck(row.acceptOnly)
-    row.acceptOnly:SetScript("OnClick", function(self)
-        if silent or row.acceptOnlyLock then return end
-        local anchor = row.anchor or row.questId
-        if type(anchor) ~= "number" then return end
-        local on = self:GetChecked() and true or false
-        if row.mode == "pick" and type(ns.CatalogSetAcceptOnly) == "function" then
-            ns.CatalogSetAcceptOnly(anchor, on)
-        elseif type(ns.SetAcceptOnly) == "function" then
-            ns.SetAcceptOnly(anchor, on)
-        end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-    end)
-    row.acceptOnly:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Accept only", 1, 0.82, 0)
-        GameTooltip:AddLine("The last quest included is accepted, and its objectives are left out.", 1, 1, 1, true)
-        GameTooltip:AddLine("Quests before that one are still completed. Including a later quest moves this there.", 0.8, 0.8, 0.8, true)
-        GameTooltip:AddLine("If that quest is already in your log, the guide leaves it out until you clear this.", 0.8, 0.8, 0.8, true)
-        GameTooltip:Show()
-    end)
-    row.acceptOnly:SetScript("OnLeave", hideQuestTip)
-    row.acceptOnly:Hide()
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    clip(row.name)
-    row.hit = CreateFrame("Button", nil, row)
-    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-    row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-    row.hit:SetScript("OnClick", function()
-        if silent or not row.questId then return end
-        dropRouteQuest(row)
-    end)
-    local function enter(owner)
-        if row.mode == "log" then
-            showQuestTip(row, owner)
-            return
-        end
-        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-        GameTooltip:SetText(row.tipName or "Quest", 1, 0.82, 0)
-        if row.chainText then GameTooltip:AddLine(row.chainText, 1, 0.82, 0) end
-        GameTooltip:AddLine("Uncheck to take this chain out of the guide.", 0.8, 0.8, 0.8, true)
-        GameTooltip:Show()
-    end
-    row:SetScript("OnEnter", function() enter(row) end)
-    row:SetScript("OnLeave", hideQuestTip)
-    row.check:SetScript("OnEnter", function(self) enter(self) end)
-    row.check:SetScript("OnLeave", hideQuestTip)
-    row.hit:SetScript("OnEnter", function() enter(row.hit) end)
-    row.hit:SetScript("OnLeave", hideQuestTip)
-    return row
-end
-
-local function routeMemberRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_CHAIN)
-    row.shade = row:CreateTexture(nil, "BACKGROUND")
-    row.shade:SetAllPoints()
-    row.shade:SetColorTexture(1, 0.82, 0, 0.06)
-    row.rail = row:CreateTexture(nil, "ARTWORK")
-    row.rail:SetPoint("TOPLEFT", 22, 0)
-    row.rail:SetPoint("BOTTOMLEFT", 22, 0)
-    row.rail:SetWidth(2)
-    row.rail:SetColorTexture(1, 0.82, 0, 0.55)
-    row.check = CreateFrame("CheckButton", nil, row)
-    row.check:SetSize(22, 22)
-    row.check:SetPoint("LEFT", 30, 0)
-    styleCheck(row.check)
-    if row.check.SetMotionScriptsWhileDisabled then row.check:SetMotionScriptsWhileDisabled(true) end
-    row.check:SetScript("OnClick", function(self)
-        if silent or row.done or row.role ~= "followup" or not row.anchor or not row.memberId then
-            if row.role == "current" then
-                self:SetChecked(row.parentIncluded and true or false)
-            else
-                self:SetChecked(row.done and true or false)
-            end
-            return
-        end
-        if ns.AdjustChain then ns.AdjustChain(row.anchor, row.memberId) end
-        if ns.RequestRefresh then ns.RequestRefresh("manual") end
-    end)
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    clip(row.name)
-    row.check:SetScript("OnEnter", function(self) showChainTip(row, self) end)
-    row.check:SetScript("OnLeave", hideQuestTip)
-    row.hit = CreateFrame("Button", nil, row)
-    row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-    row.hit:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
-    row.hit:SetScript("OnClick", function()
-        if silent or row.role ~= "followup" then return end
-        row.check:Click()
-    end)
-    row.hit:SetScript("OnEnter", function() showChainTip(row, row.hit) end)
-    row.hit:SetScript("OnLeave", hideQuestTip)
-    return row
 end
 
 local function actionRow(parent)
@@ -2983,16 +2183,10 @@ local function actionRow(parent)
     return row
 end
 
-local function placeAction(pool, used, parent, y, stop, showEdit)
-    used = used + 1
-    local row = pool[used]
-    if not row then
-        row = actionRow(parent)
-        pool[used] = row
-    end
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+ns.PlanVisitRow = actionRow
+
+function ns.FillPlanVisit(row, stop)
+    local showEdit = type(stop.customId) == "number"
     row.customId = stop.customId
     row.visitKey = stop.visitKey
     if type(row.visitKey) ~= "string" and type(stop.customId) == "number" then
@@ -3020,130 +2214,21 @@ local function placeAction(pool, used, parent, y, stop, showEdit)
     local label = stop.label or stop.text or "Visit"
     if ending then label = label .. "  |cffffd100end|r" end
     row.name:SetText(label)
+end
+
+local function placeAction(pool, used, parent, y, stop)
+    used = used + 1
+    local row = pool[used]
+    if not row then
+        row = actionRow(parent)
+        pool[used] = row
+    end
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+    ns.FillPlanVisit(row, stop)
     row:Show()
     return used, y + 26
-end
-
-local function placeMembers(parent, y, used, anchor, parentIncluded, pendingAccept)
-    local view = type(ns.ChainView) == "function" and ns.ChainView(anchor) or nil
-    for _, member in ipairs(view and view.members or {}) do
-        used = used + 1
-        local childRow = routeMembers[used]
-        if not childRow then
-            childRow = routeMemberRow(parent)
-            routeMembers[used] = childRow
-        end
-        childRow:ClearAllPoints()
-        childRow:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
-        childRow:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
-        childRow:Show()
-        childRow.anchor = anchor
-        childRow.logQuestId = anchor
-        childRow.memberId = member.id
-        childRow.role = member.role
-        childRow.pendingAccept = pendingAccept and member.role == "current" or false
-        childRow.parentIncluded = parentIncluded and true or false
-        childRow.included = member.included and true or false
-        childRow.level = member.level
-        childRow.tipName = member.name
-        local finished = member.role == "past"
-        if not finished and member.role ~= "current" and ns.IsQuestDone and ns.IsQuestDone(member.id) then
-            finished = true
-        end
-        childRow.done = finished
-        childRow.name:SetText(chainMemberText(member, finished, childRow.pendingAccept))
-        if member.role == "current" then
-            childRow.check:Enable()
-            childRow.check:SetChecked(parentIncluded and true or false)
-            childRow.check:Disable()
-            childRow.check:SetAlpha(1)
-            tintCheck(childRow.check, 1, 1, 1)
-        elseif finished then
-            childRow.check:Disable()
-            childRow.check:SetAlpha(1)
-            tintCheck(childRow.check, 0.55, 0.55, 0.55)
-            childRow.check:SetChecked(true)
-        else
-            childRow.check:Enable()
-            childRow.check:SetAlpha(1)
-            tintCheck(childRow.check, 1, 1, 1)
-            childRow.check:SetChecked(member.included and true or false)
-        end
-        y = y + ROW_CHAIN
-    end
-    return y, used
-end
-
-local function paintQuestBlock(parent, y, headers, rows, members, list, mode)
-    local groups = grouped(list)
-    for index, group in ipairs(groups) do
-        if index > 1 then y = y + ZONE_GAP end
-        headers = takeLine(routeHeaders, headers, parent, y, 8, group.zone, "GameFontHighlight")
-        y = y + 20
-        for _, quest in ipairs(group.quests) do
-            rows = rows + 1
-            local row = routeRows[rows]
-            if not row then
-                row = routeQuestRow(parent)
-                routeRows[rows] = row
-            end
-            local anchor = mode == "pick" and quest.anchor or quest.id
-            local openKey = mode == "pick" and quest.openKey or ("log:" .. tostring(quest.id))
-            row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
-            row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
-            row:Show()
-            row.mode = mode
-            row.questId = quest.id
-            row.anchor = anchor
-            row.openKey = openKey
-            row.pending = quest.pending and true or false
-            row.known = quest.known
-            row.tipName = quest.name
-            row.objectives = quest.objectives
-            row.shade:SetShown(rows % 2 == 0)
-            local chain = quest.chain
-            local opened = chain and routeOpen[openKey] ~= false
-            row.chainText = chain and string.format("Chain %d/%d", chain.index, chain.total) or nil
-            if chain then
-                row.expand:Show()
-                paintExpand(row.expand, opened)
-                row.chainLabel:SetText(string.format("%d/%d", chain.index, chain.total))
-                row.chainLabel:Show()
-                row.chainLabel:SetTextColor(1, 0.82, 0)
-            else
-                row.expand:Hide()
-                row.chainLabel:Hide()
-            end
-            local armed = type(ns.AcceptOnlyArmed) == "function" and ns.AcceptOnlyArmed(anchor) or false
-            row.acceptOnly:ClearAllPoints()
-            row.acceptOnly:Show()
-            row.acceptOnlyLock = true
-            row.acceptOnly:SetChecked(armed and true or false)
-            row.acceptOnlyLock = false
-            if chain then
-                row.acceptOnly:SetPoint("RIGHT", row.chainLabel, "LEFT", -2, 0)
-            else
-                row.acceptOnly:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-            end
-            row.name:ClearAllPoints()
-            row.name:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-            row.name:SetPoint("RIGHT", row.acceptOnly, "LEFT", -4, 0)
-            row.hit:ClearAllPoints()
-            row.hit:SetPoint("TOPLEFT", row.check, "TOPRIGHT", 0, 0)
-            row.hit:SetPoint("BOTTOMLEFT", row.check, "BOTTOMRIGHT", 0, 0)
-            row.hit:SetPoint("RIGHT", row.acceptOnly, "LEFT", -2, 0)
-            local ready = (quest.complete and not quest.pending and mode ~= "pick") and "  |cff40ff40- done -|r" or ""
-            local titleColor = (mode ~= "pick" and quest.pending) and CHAIN_ACCEPT or "|cffffffff"
-            row.name:SetText(levelPrefix(quest.level, quest.id) .. titleColor .. (quest.name or "Quest") .. "|r" .. ready)
-            row.check:SetChecked(true)
-            y = y + ROW_QUEST
-            if opened then
-                y, members = placeMembers(parent, y, members, anchor, true, row.pending)
-            end
-        end
-    end
-    return y, headers, rows, members
 end
 
 local function visitBuckets(stops)
@@ -3225,128 +2310,64 @@ local function customLabel(stop)
     return string.format("%s  %s (%s, %s)", text, zone, formatCoord(stop.x), formatCoord(stop.y))
 end
 
-function ns.RenderRoute(plan)
-    silent = true
-    local child = routeScroll.child
-    local y, headers, rows, members, visits = 0, 0, 0, 0, 0
-    local any = false
-    local function section(title)
-        if any then y = y + 12 end
-        any = true
-        headers = takeLine(routeHeaders, headers, child, y, 4, title, "GameFontNormal")
-        y = y + 22
-    end
-
-    local map = memberRootMap()
-    local logQuests = {}
-    for _, quest in ipairs(plan and plan.quests or {}) do
-        if quest.included and not (quest.pending and map[quest.id]) then
-            logQuests[#logQuests + 1] = quest
-        end
-    end
-    if #logQuests > 0 then
-        section("Log")
-        y, headers, rows, members = paintQuestBlock(child, y, headers, rows, members, logQuests, "log")
-    end
-
-    local picks = {}
-    if type(ns.PickedRoots) == "function" then
-        local live = ns.liveQuestIds
-        for _, root in ipairs(ns.PickedRoots()) do
-            local ids = chainIdsOf(root)
-            local inLog = false
-            if type(live) == "table" then
-                for _, id in ipairs(ids) do
-                    if live[id] then inLog = true break end
-                end
-            end
-            if not inLog then
-                local openId, openIndex = firstOpenId(ids)
-                local name = type(ns.QuestName) == "function" and ns.QuestName(openId) or nil
-                local level
-                if type(ns.QuestNumber) == "function" then
-                    local questLevel = ns.QuestNumber(openId, "questLevel")
-                    if type(questLevel) == "number" and questLevel > 0 then level = questLevel end
-                end
-                picks[#picks + 1] = {
-                    id = openId,
-                    anchor = root,
-                    openKey = "pick:" .. root,
-                    name = (type(name) == "string" and name ~= "" and name) or ("Quest " .. openId),
-                    level = level or 0,
-                    zone = questZoneName(root),
-                    chain = #ids > 1 and { index = openIndex, total = #ids } or nil,
-                }
-            end
-        end
-    end
-    if #picks > 0 then
-        section("Quests")
-        y, headers, rows, members = paintQuestBlock(child, y, headers, rows, members, picks, "pick")
-    end
-
-    local utilityStops, customStops = collectVisits(plan)
-    if #utilityStops > 0 then
-        section("Utility")
-        local order, buckets = visitBuckets(utilityStops)
+-- Utility stops, custom steps, and the start of the guide, for My Plan.
+function ns.PlanVisits(plan)
+    local groups = {}
+    local utility, custom = collectVisits(plan)
+    if #utility > 0 then
+        local stops = {}
+        local order, buckets = visitBuckets(utility)
         for _, name in ipairs(order) do
-            headers = takeLine(routeHeaders, headers, child, y, 8, name, "GameFontHighlight")
-            y = y + 20
             for _, stop in ipairs(buckets[name]) do
-                visits, y = placeAction(routeVisits, visits, child, y, {
-                    visitKey = stop.visitKey,
-                    text = stop.text or name,
-                }, false)
+                local text = type(stop.text) == "string" and stop.text ~= "" and stop.text or name
+                if text ~= name then text = name .. ": " .. text end
+                stops[#stops + 1] = { visitKey = stop.visitKey, label = text, areaId = stop.areaId }
             end
         end
+        groups[#groups + 1] = { name = "Utility", stops = stops }
     end
-    if #customStops > 0 then
-        section("Custom")
-        for _, stop in ipairs(customStops) do
-            visits, y = placeAction(routeVisits, visits, child, y, {
+    if #custom > 0 then
+        local stops = {}
+        for _, stop in ipairs(custom) do
+            stops[#stops + 1] = {
                 customId = stop.customId,
-                visitKey = stop.visitKey,
+                visitKey = stop.visitKey or ("custom:" .. stop.customId),
                 label = customLabel(stop),
-            }, true)
+                areaId = stop.areaId,
+            }
         end
+        groups[#groups + 1] = { name = "Custom", stops = stops }
     end
-
     local startKey = type(ns.GuideStart) == "function" and ns.GuideStart() or nil
-    local startStop
     if type(startKey) == "string" then
         for _, stop in ipairs(plan and plan.steps or {}) do
-            if ns.StepKey and ns.StepKey(stop) == startKey then
-                startStop = stop
+            if ns.StepKey(stop) == startKey then
+                local tag, label = stepCaption(stop, false)
+                groups[#groups + 1] = {
+                    name = "Start",
+                    stops = { { visitKey = "start", label = tag .. ": " .. label, areaId = stop.areaId, start = true } },
+                }
                 break
             end
         end
     end
-    if startStop and routePage.startRow then
-        section("Start")
-        routePage.startRow:ClearAllPoints()
-        routePage.startRow:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
-        routePage.startRow:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
-        local tag, label = stepCaption(startStop, false)
-        routePage.startName:SetText(tag .. ": " .. label)
-        routePage.startRow:Show()
-        y = y + 26
-    elseif routePage.startRow then
-        routePage.startRow:Hide()
-    end
+    return groups
+end
 
-    if not any then
-        routeEmpty:SetText(plan and "Nothing in the guide." or (ns.lastErr or ""))
-        routeEmpty:Show()
-        y = 24
-    else
-        routeEmpty:Hide()
+-- Shows a step of the guide on My Plan.
+function ns.ShowStep(stop)
+    if type(stop) ~= "table" or type(ns.ShowInList) ~= "function" then return end
+    if stop.kind == "visit" then
+        local key = stop.visitKey
+        if type(stop.customId) == "number" then key = key or ("custom:" .. stop.customId) end
+        ns.ShowInList("My Plan", nil, key)
+        return
     end
-    hideRest(routeHeaders, headers)
-    hideRest(routeRows, rows)
-    hideRest(routeMembers, members)
-    hideRest(routeVisits, visits)
-    fit(routeScroll, math.max(y, 1))
-    silent = false
+    local questId = stop.questId
+    if (stop.awaitAccept or stop.kind == "accept") and type(stop.acceptId) == "number" and stop.acceptId > 0 then
+        questId = stop.acceptId
+    end
+    if type(questId) == "number" then ns.ShowInList("My Plan", questId) end
 end
 
 local selectUi = {}
@@ -3672,7 +2693,7 @@ function ns.RenderCustom()
                 x = entry.x,
                 y = entry.y,
             }),
-        }, true)
+        })
     end
     hideRest(customLines, lines)
     hideRest(customSteps, steps)
@@ -3680,18 +2701,12 @@ function ns.RenderCustom()
     silent = false
 end
 quests.onPresent = function()
-    openChains = {}
-    routeOpen = {}
-    if planPage == "Log" then
-        if ns.lastPlan or ns.lastErr then ns.RenderQuests(ns.lastPlan, ns.lastErr) end
-    elseif planPage == "Current Route" and ns.RenderRoute then
-        ns.RenderRoute(ns.lastPlan, ns.lastErr)
-    elseif (planPage == "Quests" or planPage == "Library Books (wip)") and ns.RenderCatalog then
-        ns.RenderCatalog()
-    elseif planPage == "Utility" and ns.RenderUtility then
+    if planPage == "Utility" then
         ns.RenderUtility()
-    elseif planPage == "Custom" and ns.RenderCustom then
+    elseif planPage == "Custom" then
         ns.RenderCustom()
+    elseif ns.RenderCatalog then
+        ns.RenderCatalog()
     end
     ns.RequestRefresh("draw")
 end
@@ -3699,7 +2714,7 @@ end
 questsButton:SetScript("OnClick", function()
     if quests:IsShown() then quests:Hide() else quests:Show() end
 end)
-bindTip(questsButton, "Plan Route", "Opens the plan. Current Route is what the guide is walking. Log is the quest log. Quests adds quests that are not in your log yet. Library Books lists the book quests. Utility and Custom add visits.")
+bindTip(questsButton, "Plan Route", "Opens the plan. My Plan is everything in the guide. Log is the quest log. Quests adds quests that are not in your log yet. Utility and Custom add visits. Library Books lists the book quests.")
 
 function ns.ToggleQuests()
     if quests:IsShown() then quests:Hide() else quests:Show() end
@@ -3709,29 +2724,22 @@ end
 function ns.GuardWindows()
     local function reset()
         silent = false
-        buildingQuestTip = false
     end
-    for _, name in ipairs({ "PaintOptions", "RenderGuide", "RenderQuests", "RenderRoute", "RenderUtility", "RenderCustom" }) do
+    for _, name in ipairs({ "PaintOptions", "RenderGuide", "RenderUtility", "RenderCustom" }) do
         ns[name] = ns.Guarded(ns[name], reset)
     end
-    showQuestTip = ns.Guarded(showQuestTip, reset)
-    showChainTip = ns.Guarded(showChainTip, reset)
 end
 ns.GuardWindows()
 
 function ns.Render(plan, err)
     if guide:IsShown() then ns.RenderGuide(plan, err) end
     if not quests:IsShown() then return end
-    if planPage == "Log" then
-        ns.RenderQuests(plan, err)
-    elseif planPage == "Current Route" then
-        ns.RenderRoute(plan, err)
-    elseif planPage == "Quests" or planPage == "Library Books (wip)" then
-        if ns.RenderCatalog then ns.RenderCatalog() end
-    elseif planPage == "Utility" then
+    if planPage == "Utility" then
         ns.RenderUtility()
     elseif planPage == "Custom" then
         ns.RenderCustom()
+    elseif ns.RenderCatalog then
+        ns.RenderCatalog()
     end
 end
 

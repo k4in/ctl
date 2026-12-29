@@ -2377,7 +2377,7 @@ function ns.BuildPlan(rows, player)
         end
         for _, rootId in ipairs(ns.PickedRoots()) do
             local chain = type(ns.ChainInfo) == "function" and ns.ChainInfo(rootId) or nil
-            local ids = chain and chain.ids or { rootId }
+            local ids = ns.PickedIds(rootId)
             local loggedId, loggedNext
             for index, id in ipairs(ids) do
                 if inLog[id] and not (ns.IsQuestDone and ns.IsQuestDone(id)) then

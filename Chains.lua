@@ -157,37 +157,6 @@ function ns.ChainCutoff(questId, chain)
     return ids[#ids]
 end
 
-function ns.ChainView(questId)
-    local chain = ns.ChainInfo(questId)
-    if not chain then return nil end
-    local cutoff = ns.ChainCutoff(questId, chain)
-    local cutoffPos = positionOf(chain.ids, cutoff) or chain.index
-    local members = {}
-    for index, id in ipairs(chain.ids) do
-        if not (type(ns.QuestHidden) == "function" and ns.QuestHidden(id) and index ~= chain.index) then
-            local level = ns.QuestNumber(id, "questLevel")
-            members[#members + 1] = {
-                id = id,
-                index = index,
-                total = chain.total,
-                name = ns.QuestName(id) or ("Quest " .. id),
-                level = (type(level) == "number" and level > 0) and level or nil,
-                dungeon = ns.IsDungeonQuest(id) and true or false,
-                role = index < chain.index and "past" or (index == chain.index and "current" or "followup"),
-                included = index >= chain.index and index <= cutoffPos,
-            }
-        end
-    end
-    return {
-        index = chain.index,
-        total = chain.total,
-        branched = chain.branched,
-        cutoff = cutoff,
-        label = ns.ChainLabel(chain),
-        members = members,
-    }
-end
-
 -- Included follow-ups stay on the chain. The others are out of the guide entirely.
 function ns.MarkChainFollowups(questId, chain, throughId)
     if type(chain) ~= "table" or type(chain.ids) ~= "table" then return end

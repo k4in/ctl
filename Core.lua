@@ -350,17 +350,6 @@ function ns.DropQuestLine(questId)
     if ns.RequestRefresh then ns.RequestRefresh("manual") end
 end
 
-function ns.SetAllQuests(included)
-    local quests = ns.lastPlan and ns.lastPlan.quests
-    if type(quests) ~= "table" then return end
-    local on = included and true or false
-    for _, quest in ipairs(quests) do
-        local id = type(quest) == "table" and quest.id or nil
-        if type(id) == "number" then ns.SetIncluded(id, on) end
-    end
-    if ns.RequestRefresh then ns.RequestRefresh("manual") end
-end
-
 -- Quests, utility stops, and custom steps leave the guide.
 function ns.ResetGuide()
     if not ns.ready then return end
