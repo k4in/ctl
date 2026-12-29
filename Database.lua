@@ -626,6 +626,22 @@ function ns.LevelUnlockNeedsRebuild(plan, oldLevel, newLevel)
     return false
 end
 
+-- Creatures of one kind are at most a few levels apart. A much wider range is bad data:
+-- Echeyakee is listed as 16 to 60 and is level 16. The low end is the real one then.
+local WIDE_LEVELS = 10
+
+local function sourceLevel(db, id)
+    if type(id) ~= "number" or id <= 0 or type(db) ~= "table" then return nil end
+    local function read(field)
+        if type(db[field]) ~= "function" then return nil end
+        local ok, value = pcall(db[field], id)
+        return ok and type(value) == "number" and value > 0 and value or nil
+    end
+    local low, high = read("minLevel"), read("maxLevel")
+    if low and high and high - low >= WIDE_LEVELS then return low end
+    return high or low
+end
+
 -- Highest combat level this quest asks for. Quest level covers talk and
 -- explore steps. Kill and collect steps also use the objective mobs.
 function ns.QuestFightLevel(questId)
@@ -638,15 +654,7 @@ function ns.QuestFightLevel(questId)
     local best = ns.QuestNumber(questId, "questLevel") or 0
     local function raiseNpc(id)
         if type(id) ~= "number" or id <= 0 or type(NpcDB) ~= "table" then return end
-        local level
-        if type(NpcDB.maxLevel) == "function" then
-            local ok, value = pcall(NpcDB.maxLevel, id)
-            if ok and type(value) == "number" and value > 0 then level = value end
-        end
-        if not level and type(NpcDB.minLevel) == "function" then
-            local ok, value = pcall(NpcDB.minLevel, id)
-            if ok and type(value) == "number" and value > 0 then level = value end
-        end
+        local level = sourceLevel(NpcDB, id)
         if level and level > best then best = level end
     end
     local function raiseIds(ids)
@@ -1180,20 +1188,6 @@ end
 -- two Ice Thistle herds in Winterspring; 8 joins them into one band.
 local CAMP_GAP = 6
 local CAMP_MEAN = 6
-
-local function sourceLevel(db, id)
-    if type(id) ~= "number" or id <= 0 or type(db) ~= "table" then return nil end
-    local level
-    if type(db.maxLevel) == "function" then
-        local ok, value = pcall(db.maxLevel, id)
-        if ok and type(value) == "number" and value > 0 then level = value end
-    end
-    if not level and type(db.minLevel) == "function" then
-        local ok, value = pcall(db.minLevel, id)
-        if ok and type(value) == "number" and value > 0 then level = value end
-    end
-    return level
-end
 
 -- The returned list is shared. Callers read it and never change it.
 local readSpawnPoints
