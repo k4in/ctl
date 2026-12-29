@@ -734,12 +734,28 @@ function ns.SpawnWithinCap(point, player, cap)
     return point.level - player <= cap
 end
 
+-- The Cozy Sleeping Bag chain only walks from note to note, so its quest levels
+-- (22 to 32) say nothing about a fight. It stays in the route at every level.
+-- The required level of 14 still counts, because the game does not offer it earlier.
+-- This list is enough as an exception for one chain. If more chains need this,
+-- think about a general rule instead of adding ids here.
+local ANY_LEVEL_QUESTS = {
+    [79007] = true, -- ... and that note you found (Horde)
+    [79008] = true, -- ... and that note you found (Alliance)
+    [79192] = true, -- Stepping Stones
+    [79980] = true, -- Scramble
+    [79974] = true, -- Wet Job
+    [79975] = true, -- Eagle's Fist
+    [79976] = true, -- This Must Be The Place
+}
+
 -- Combat sources decide the cap. One easy outlier is not enough when most
 -- spawns are too high. Talk steps never count as a fight.
 function ns.ObjectiveOverCap(stop, player)
     if type(stop) ~= "table" or stop.kind ~= "objective" or type(stop.questId) ~= "number" then
         return false
     end
+    if ANY_LEVEL_QUESTS[stop.questId] then return false end
     if ns.TalkObjective(stop) then return false end
     if player == nil then
         player = type(ns.PlayerLevel) == "function" and ns.PlayerLevel() or nil
