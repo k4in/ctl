@@ -2,7 +2,7 @@
 ## Title: Clear the Log
 ## Notes: Plans a short route for the quests in your log
 ## Author: ClearTheLog
-## Version: 0.3.82
+## Version: 0.3.83
 ## Category: Quests
 ## Dependencies: QuestieDB, ShortestPathForever
 ## SavedVariablesPerCharacter: ClearTheLogCharDB
@@ -13,6 +13,7 @@ Database.lua
 Blacklist.lua
 Chains.lua
 Catalog.lua
+Subzones.lua
 Places.lua
 Planner.lua
 Route.lua

@@ -893,7 +893,7 @@ local function ensureStepRow(index)
     return row
 end
 
-local function locationText(areaId, x, y)
+local function locationText(areaId, x, y, subArea)
     local zone, subzone
     if ns.ZonePair then
         zone, subzone = ns.ZonePair(areaId)
@@ -901,6 +901,7 @@ local function locationText(areaId, x, y)
         zone = ns.ZoneName(areaId)
         if zone == "No zone" then zone = nil end
     end
+    if not subzone and ns.SubAreaName then subzone = ns.SubAreaName(subArea, zone) end
     local place = zone
     if type(subzone) == "string" and subzone ~= "" then
         place = place and (place .. ", " .. subzone) or subzone
@@ -1012,7 +1013,7 @@ local function currentDetails(stop)
     local accepting = waitingToAccept(stop)
     local shown = stop
     if accepting and ns.RouteStop then shown = ns.RouteStop(stop) or stop end
-    local place = locationText(shown.areaId, shown.x, shown.y)
+    local place = locationText(shown.areaId, shown.x, shown.y, shown.subArea)
     local _, caption = stepCaption(stop, true)
     local name = (not accepting and type(stop.questName) == "string" and stop.questName ~= "") and stop.questName or nil
     if stop.kind == "level" and type(stop.questNames) == "table" and #stop.questNames > 1 then
@@ -1516,7 +1517,7 @@ local function fillSteps(steps)
                 row.line:SetTextColor(1, 1, 1)
             end
             local bits = {}
-            local place = locationText(stop.areaId, stop.x, stop.y)
+            local place = locationText(stop.areaId, stop.x, stop.y, stop.subArea)
             if place then bits[#bits + 1] = place end
             if stop.questName and stop.questName ~= "" and stop.kind == "objective" then
                 bits[#bits + 1] = stop.questName
@@ -2321,6 +2322,8 @@ function ns.PlanVisits(plan)
             for _, stop in ipairs(buckets[name]) do
                 local text = type(stop.text) == "string" and stop.text ~= "" and stop.text or name
                 if text ~= name then text = name .. ": " .. text end
+                local place = ns.VisitPlace and ns.VisitPlace(stop) or nil
+                if place then text = string.format("%s (%s)", text, place) end
                 stops[#stops + 1] = { visitKey = stop.visitKey, label = text, areaId = stop.areaId }
             end
         end
@@ -2379,7 +2382,7 @@ function selectUi.scroll(description)
 end
 
 function selectUi.npcLabel(npc, selected)
-    local text = string.format("%s (%s)", npc.name or "NPC", npc.zone or "No zone")
+    local text = string.format("%s (%s)", npc.name or "NPC", npc.place or npc.zone or "No zone")
     if selected then return "|cff8c8c8c" .. text .. "|r" end
     return text
 end
@@ -2498,7 +2501,7 @@ function selectUi.openClassic(anchor)
                 local key = (anchor.keyPrefix or "") .. npc.npcId
                 local on = ns.UtilitySelected and ns.UtilitySelected(key) or false
                 local info = UIDropDownMenu_CreateInfo()
-                info.text = string.format("%s (%s)", npc.name or "NPC", npc.zone or "No zone")
+                info.text = string.format("%s (%s)", npc.name or "NPC", npc.place or npc.zone or "No zone")
                 info.checked = on and true or false
                 info.disabled = on and true or false
                 info.colorCode = on and "|cff8c8c8c" or nil

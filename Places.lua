@@ -162,6 +162,7 @@ function ns.GroupByRegion(entries)
     for _, group in pairs(buckets) do
         table.sort(group.npcs, function(a, b)
             if a.zone ~= b.zone then return (a.zone or "") < (b.zone or "") end
+            if a.subzone ~= b.subzone then return (a.subzone or "") < (b.subzone or "") end
             return (a.name or "") < (b.name or "")
         end)
         groups[#groups + 1] = group
@@ -379,6 +380,39 @@ local function areaLabel(areaId, fallback)
     return "No zone"
 end
 
+-- The name of the area inside the zone, or nil when it adds nothing to the zone.
+function ns.SubAreaName(subArea, zone)
+    if type(subArea) ~= "number" or type(ns.ZoneName) ~= "function" then return nil end
+    local name = ns.ZoneName(subArea)
+    if type(name) ~= "string" then return nil end
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" or name == zone or name == "No zone" or name:sub(1, 5) == "Area " then return nil end
+    return name
+end
+
+local function npcSubArea(entry)
+    local known = type(ns.NpcSubArea) == "function" and ns.NpcSubArea(entry.npcId) or nil
+    if known then return known end
+    if ns.ParentArea(entry.areaId) ~= entry.areaId then return entry.areaId end
+    return nil
+end
+
+-- Zone and subzone. Without a known subzone the coordinates tell two places apart.
+local function placeText(zone, subzone, x, y)
+    if subzone then return zone .. ", " .. subzone end
+    if type(x) == "number" and type(y) == "number" and x > 0 and y > 0 then
+        return string.format("%s %.0f, %.0f", zone, x, y)
+    end
+    return zone
+end
+
+-- Where a utility stop is now. The route can still switch to another entrance.
+function ns.VisitPlace(stop)
+    if stop.visitKey == "auction" or type(stop.areaId) ~= "number" then return nil end
+    local zone = areaLabel(stop.areaId, nil)
+    return placeText(zone, ns.SubAreaName(stop.subArea, zone), stop.x, stop.y)
+end
+
 function ns.UtilityMenu(query)
     local menu = {
         ready = catalog.ready,
@@ -389,9 +423,10 @@ function ns.UtilityMenu(query)
         local shown = {}
         for _, entry in ipairs(list or {}) do
             local zone = areaLabel(entry.areaId, entry.zone)
+            local subzone = ns.SubAreaName(npcSubArea(entry), zone)
             local matched = true
             if type(query) == "string" and query ~= "" and type(ns.CatalogMatch) == "function" then
-                matched = ns.CatalogMatch(query, { entry.name, zone }, { entry.npcId }, zone)
+                matched = ns.CatalogMatch(query, { entry.name, zone, subzone }, { entry.npcId }, zone)
             end
             if matched then
                 shown[#shown + 1] = {
@@ -399,6 +434,8 @@ function ns.UtilityMenu(query)
                     name = entry.name,
                     areaId = entry.areaId,
                     zone = zone,
+                    subzone = subzone,
+                    place = placeText(zone, subzone, entry.x, entry.y),
                 }
             end
         end
@@ -436,9 +473,11 @@ function ns.UtilityMenu(query)
             local parent = entry.parentArea
             if type(ns.ParentArea) == "function" then parent = ns.ParentArea(parent) or parent end
             local zone = areaLabel(parent, nil)
+            local subArea = type(ns.DungeonSubArea) == "function" and ns.DungeonSubArea(entry.dungeonId) or nil
+            local subzone = ns.SubAreaName(subArea, zone)
             local matched = true
             if type(query) == "string" and query ~= "" and type(ns.CatalogMatch) == "function" then
-                matched = ns.CatalogMatch(query, { entry.name, zone }, { entry.dungeonId }, zone)
+                matched = ns.CatalogMatch(query, { entry.name, zone, subzone }, { entry.dungeonId }, zone)
             end
             local place = type(entry.places) == "table" and entry.places[1] or nil
             if matched and type(place) == "table" then
@@ -447,6 +486,8 @@ function ns.UtilityMenu(query)
                     name = entry.name,
                     areaId = parent,
                     zone = zone,
+                    subzone = subzone,
+                    place = placeText(zone, subzone),
                     x = place.x,
                     y = place.y,
                 }
@@ -522,6 +563,7 @@ function ns.VisitStops(player)
                     if type(place) == "table" then
                         local stop = visitStop(key, "Dungeon", door.name, place.areaId, place.x, place.y, nil)
                         if #places >= 2 then stop.places = places end
+                        stop.subArea = type(ns.DungeonSubArea) == "function" and ns.DungeonSubArea(npcId) or nil
                         stops[#stops + 1] = stop
                     end
                 else
@@ -540,7 +582,9 @@ function ns.VisitStops(player)
                         elseif kind == "class" then category = "Class trainer"
                         elseif entry.skill then category = (PROF_NAME[entry.skill] or "Profession") .. " trainer"
                         end
-                        stops[#stops + 1] = visitStop(key, category, entry.name, entry.areaId, entry.x, entry.y, npcId)
+                        local stop = visitStop(key, category, entry.name, entry.areaId, entry.x, entry.y, npcId)
+                        stop.subArea = npcSubArea(entry)
+                        stops[#stops + 1] = stop
                     end
                 end
             end
