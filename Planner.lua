@@ -243,6 +243,63 @@ function ns.SplitHeld(stops)
     return free, parked, aside
 end
 
+-- A utility stop the route may put off until later quests lead there. Stops the
+-- player pinned, and custom steps, stay where they are.
+function ns.CanWait(stop)
+    if type(stop) ~= "table" or stop.kind ~= "visit" or type(stop.visitKey) ~= "string" then return false end
+    if stop.customId or stop.guideEnd or stop.skipped or stop.aside or stop.dungeonRun then return false end
+    if stop.visitKey:sub(1, 4) == "run:" then return false end
+    return not (type(ns.GuideStart) == "function" and ns.GuideStart() == ns.StepKey(stop))
+end
+
+function ns.FlightVisit(stop)
+    return type(stop) == "table" and type(stop.visitKey) == "string" and stop.visitKey:sub(1, 7) == "flight:"
+end
+
+-- Puts every waiting visit next to its later quest step. Once that step is open or
+-- gone, or nothing else is left to do now, the visit is part of the route again.
+function ns.PlaceLaterVisits(steps)
+    local waiting, result, work = {}, {}, false
+    for _, stop in ipairs(steps) do
+        if stop.later and ns.CanWait(stop) then
+            waiting[#waiting + 1] = stop
+        else
+            result[#result + 1] = stop
+            if stop.kind ~= "visit" and stop.kind ~= "level" and not stop.parked and not stop.aside
+                and not stop.skipped then
+                work = true
+            end
+        end
+    end
+    if #waiting == 0 then return steps end
+    local back = {}
+    for _, visit in ipairs(waiting) do
+        local at
+        for index, stop in ipairs(result) do
+            if work and stop.parked and ns.StepKey(stop) == visit.later.key then
+                at = visit.later.after and index + 1 or index
+                break
+            end
+        end
+        if at then
+            visit.parked = true
+            table.insert(result, at, visit)
+        else
+            visit.parked = nil
+            visit.later = nil
+            back[#back + 1] = visit
+        end
+    end
+    if #back == 0 then return result end
+    -- Behind the last open step, in front of everything that waits.
+    local last = 0
+    for index, stop in ipairs(result) do
+        if not stop.parked and not stop.aside and not stop.skipped and not stop.guideEnd then last = index end
+    end
+    for index, visit in ipairs(back) do table.insert(result, last + index, visit) end
+    return result
+end
+
 -- Keep the active order. Parked steps move behind it, still in quest order.
 -- On-the-side objectives stay on the plan so their progress can update, but
 -- they are not part of the route.
@@ -351,6 +408,7 @@ function ns.ApplySkips(ordered)
     if type(ns.GuideEnd) == "function" then
         ns.PlaceGuideEnd(result, ns.GuideEnd())
     end
+    result = ns.PlaceLaterVisits(result)
     if ns.PlaceDungeonRuns then
         result = ns.PlaceDungeonRuns(result)
     end
@@ -2474,7 +2532,11 @@ function ns.BuildPlan(rows, player)
     if type(ns.VisitStops) == "function" then
         local extra = ns.VisitStops(player)
         if type(extra) == "table" then
-            for _, stop in ipairs(extra) do stops[#stops + 1] = stop end
+            local later = type(ns.laterVisits) == "table" and ns.laterVisits or {}
+            for _, stop in ipairs(extra) do
+                if ns.CanWait(stop) then stop.later = later[stop.visitKey] end
+                stops[#stops + 1] = stop
+            end
         end
     end
 

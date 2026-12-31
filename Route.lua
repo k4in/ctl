@@ -87,12 +87,14 @@ local function stepChoices(stop, pinned, player)
 end
 
 -- Splits the step list into units, and works out which unit waits for which.
-local function readRoute(steps, player, pinKey, plain)
+-- `released` holds parked visits that are looked at as if they were open. The steps
+-- themselves stay untouched, because the guide shows them while the search runs.
+local function readRoute(steps, player, pinKey, plain, released)
     local open, rest = {}, {}
     local closed = false
     local count = 0
     for _, stop in ipairs(steps) do
-        if openStep(stop) and not closed then
+        if (openStep(stop) or (released and released[stop])) and not closed then
             count = count + 1
             open[count] = stop
             if stop.guideEnd then closed = true end
@@ -687,11 +689,191 @@ local function applyChoice(stop, choice)
     end
 end
 
--- The best route found for this list. Runs inside the tour's coroutine, and only
--- touches the steps once everything is settled.
-function ns.FindRoute(steps, player, cost, pinKey)
-    local route = readRoute(steps, player, pinKey)
-    if not route or #route.units == 0 then return steps end
+-- Where a flight is worth taking, per yard between two flight masters. The median of
+-- the flight paths in Shortest Path Forever.
+local FLIGHT_SECONDS_PER_YARD = 0.046
+-- Shorter legs than this are walked anyway.
+local SHORT_LEG = 90
+-- A quick look decides whether a visit is worth a full search without it.
+local LATER_SLACK = 300
+-- A visit only waits for a later step this close to it.
+local NEAR_SECONDS = 240
+
+-- Flight masters this character can already fly from.
+local function knownFlights()
+    local list = {}
+    local saved = type(ShortestPathForeverCharDB) == "table" and ShortestPathForeverCharDB.taxi or nil
+    if type(saved) ~= "table" or type(ns.FlightMasters) ~= "function" then return list end
+    if type(C_TaxiMap) ~= "table" or type(C_TaxiMap.GetTaxiNodesForMap) ~= "function" then return list end
+    for _, master in ipairs(ns.FlightMasters()) do
+        local map = ns.UiMap(master.areaId)
+        local ok, nodes = false, nil
+        if type(map) == "number" then ok, nodes = pcall(C_TaxiMap.GetTaxiNodesForMap, map) end
+        local x, y = ns.MapFraction(master.x), ns.MapFraction(master.y)
+        local best, bestGap
+        for _, node in ipairs(ok and type(nodes) == "table" and nodes or {}) do
+            local spot = node.position
+            if type(spot) == "table" and type(spot.x) == "number" and type(spot.y) == "number" and x and y then
+                local gap = (spot.x - x) ^ 2 + (spot.y - y) ^ 2
+                if gap < 0.0025 and (not bestGap or gap < bestGap) then best, bestGap = node.nodeID, gap end
+            end
+        end
+        if best and saved[best] then
+            local continent, wx, wy = worldSpot(master)
+            if continent then
+                list[#list + 1] = { spot = master, continent = continent, x = wx, y = wy }
+            end
+        end
+    end
+    return list
+end
+
+-- The whole trip, today's route and the later steps behind it. A flight master on the
+-- way makes the legs after it shorter, which Shortest Path cannot know yet.
+local function tripReader(player, cost)
+    local flights
+    local function nearest(spot, continent)
+        local found, world, wx, wy = nil, worldSpot(spot)
+        if world ~= continent then return nil end
+        local gap
+        for _, flight in ipairs(flights) do
+            if flight.continent == continent then
+                local distance = (flight.x - wx) ^ 2 + (flight.y - wy) ^ 2
+                if not gap or distance < gap then found, gap = flight, distance end
+            end
+        end
+        return found
+    end
+    local function flown(from, to, master, best)
+        local continent, mx, my = worldSpot(master)
+        if not continent then return best end
+        flights = flights or knownFlights()
+        local function hop(near)
+            return near and math.sqrt((near.x - mx) ^ 2 + (near.y - my) ^ 2) * FLIGHT_SECONDS_PER_YARD
+        end
+        local near = nearest(from or player, continent)
+        local air = hop(near)
+        if air and air < best then
+            best = math.min(best, cost(from, near.spot) + air + cost(master, to))
+        end
+        near = nearest(to, continent)
+        air = hop(near)
+        if air and air < best then
+            best = math.min(best, cost(from, master) + air + cost(near.spot, to))
+        end
+        return best
+    end
+    return function(points)
+        local total, left, learned = 0, nil, {}
+        for _, point in ipairs(points) do
+            ns.TourPause()
+            local seconds = math.min(cost(left, point.entry), UNREACHABLE)
+            if seconds > SHORT_LEG then
+                for _, master in ipairs(learned) do seconds = flown(left, point.entry, master, seconds) end
+            end
+            total = total + seconds + point.seconds
+            if point.flight then learned[#learned + 1] = point.entry end
+            left = point.exit
+        end
+        return total
+    end
+end
+
+-- Steps behind the open route that will come up later, in their order. What waits
+-- for a skipped step may never come up, so it does not count.
+local function laterPoints(steps)
+    local waits = ns.StepWaits(steps)
+    local dead = {}
+    local function stuck(stop)
+        if dead[stop] == nil then
+            dead[stop] = false
+            if stop.skipped or stop.aside then
+                dead[stop] = true
+            else
+                for _, earlier in ipairs(waits(stop)) do
+                    if stuck(earlier) then dead[stop] = true break end
+                end
+            end
+        end
+        return dead[stop]
+    end
+    local points = {}
+    for _, stop in ipairs(steps) do
+        if stop.parked and stop.kind ~= "visit" and not stop.dungeonInside
+            and ns.HasTourPoint(stop) and not stuck(stop) then
+            local spot = { areaId = stop.areaId, x = stop.x, y = stop.y }
+            points[#points + 1] = { entry = spot, exit = ns.LeavePoint(stop) or spot, seconds = 0, stop = stop }
+        end
+    end
+    return points
+end
+
+local function routePoints(found, without)
+    local points = {}
+    for _, index in ipairs(found.order) do
+        local unit = found.route.units[index]
+        if unit.lead ~= without then
+            local choice = unit.choices[found.pick[index]]
+            points[#points + 1] = {
+                entry = choice.entry,
+                exit = choice.exit,
+                seconds = choice.seconds,
+                flight = ns.FlightVisit(unit.lead),
+            }
+        end
+    end
+    return points
+end
+
+local function join(points, later)
+    local all = {}
+    for _, point in ipairs(points) do all[#all + 1] = point end
+    for _, point in ipairs(later) do all[#all + 1] = point end
+    return all
+end
+
+-- The best place for a visit among the later steps. Returns the later list with the
+-- visit in it and the seconds of the whole trip, or nil when no later step leads there.
+local function placeLater(points, later, visit, cost, trip)
+    local places = type(visit.places) == "table" and visit.places[1] and visit.places or { visit }
+    local tries = {}
+    for _, place in ipairs(places) do
+        local spot = { areaId = place.areaId, x = place.x, y = place.y }
+        local left = points[#points] and points[#points].exit or nil
+        for at = 1, #later + 1 do
+            ns.TourPause()
+            local right = later[at]
+            local before = cost(left, spot)
+            local after = right and cost(spot, right.entry) or math.huge
+            if (at > 1 and before <= NEAR_SECONDS) or after <= NEAR_SECONDS then
+                local detour = right and before + after - cost(left, right.entry) or before
+                tries[#tries + 1] = { at = at, spot = spot, detour = detour }
+            end
+            left = right and right.exit or left
+        end
+    end
+    table.sort(tries, function(a, b)
+        if a.detour ~= b.detour then return a.detour < b.detour end
+        return a.at < b.at
+    end)
+    local best, bestTotal
+    for index = 1, math.min(6, #tries) do
+        local try = tries[index]
+        local list = {}
+        for _, point in ipairs(later) do list[#list + 1] = point end
+        table.insert(list, try.at, {
+            entry = try.spot, exit = try.spot, seconds = 0, stop = visit, flight = ns.FlightVisit(visit),
+        })
+        local total = trip(join(points, list))
+        if not bestTotal or total < bestTotal - 0.001 then best, bestTotal = list, total end
+    end
+    return best, bestTotal
+end
+
+-- The best order for the open steps of this list, or nil when there is nothing to order.
+local function solve(steps, player, cost, pinKey, released, report)
+    local route = readRoute(steps, player, pinKey, false, released)
+    if not route or #route.units == 0 then return nil end
     local leg = legReader(route, cost)
     local size = #route.units
     local rounds = math.max(10000, size * 5000)
@@ -699,7 +881,7 @@ function ns.FindRoute(steps, player, cost, pinKey)
     local done, all = 0, rounds * (passes + 0.5)
     route.report = function(count)
         done = done + count
-        ns.tourProgress = math.min(0.99, done / all)
+        report(math.min(1, done / all))
     end
 
     local former = formerOrder(route, leg)
@@ -736,6 +918,73 @@ function ns.FindRoute(steps, player, cost, pinKey)
     if former and formerTotal <= total + math.max(KEEP_SECONDS, total * KEEP_SHARE) then
         order, pick = former, formerPick
     end
+    return { route = route, order = order, pick = pick, leg = leg }
+end
+
+-- A utility stop can wait for quests that lead to the same place later on. Both ways
+-- are worked out over the whole trip, and the shorter one stands.
+local function deferVisits(best, steps, player, cost, pinKey, former, report)
+    local later = laterPoints(steps)
+    if #later == 0 then return best, later end
+    local visits, work = {}, 0
+    for _, unit in ipairs(best.route.units) do
+        local stop = unit.lead
+        if ns.CanWait(stop) and ns.StepKey(stop) ~= pinKey then
+            visits[#visits + 1] = stop
+        elseif stop.kind ~= "visit" then
+            work = work + 1
+        end
+    end
+    -- With nothing else to do now, the visit is the next thing to do.
+    if work == 0 or #visits == 0 then return best, later end
+    local trip = tripReader(player, cost)
+    local waiting = {}
+    for turn, visit in ipairs(visits) do
+        report(turn / (#visits + 1), 0)
+        local now = trip(join(routePoints(best), later))
+        local _, quick = placeLater(routePoints(best, visit), later, visit, cost, trip)
+        if quick and quick < now + LATER_SLACK then
+            local list = {}
+            for _, stop in ipairs(steps) do
+                if stop ~= visit and not waiting[stop] then list[#list + 1] = stop end
+            end
+            local other = solve(list, player, cost, pinKey, former, function(share)
+                report(turn / (#visits + 1), share / (#visits + 1))
+            end)
+            if other then
+                local placed, total = placeLater(routePoints(other), later, visit, cost, trip)
+                -- The estimates are not exact, so a detour right now has to be clearly shorter.
+                -- A visit that already stands in the route stays there on the same terms.
+                local stands = not former[visit] and type(ns.routeMemory) == "table"
+                    and ns.routeMemory[ns.StepKey(visit)]
+                local margin = stands and KEEP_SECONDS or -KEEP_SECONDS
+                if total < now - margin - 0.001 then
+                    best, later = other, placed
+                    waiting[visit] = true
+                end
+            end
+        end
+    end
+    return best, later
+end
+
+-- The best route found for this list. Runs inside the tour's coroutine, and only
+-- touches the steps once everything is settled.
+function ns.FindRoute(steps, player, cost, pinKey)
+    -- Visits that wait for later quests are looked at again every time.
+    local former = {}
+    for _, stop in ipairs(steps) do
+        if ns.CanWait(stop) and stop.later and stop.parked then former[stop] = stop.later end
+    end
+    local best = solve(steps, player, cost, pinKey, former, function(share)
+        ns.tourProgress = math.min(0.99, share * 0.6)
+    end)
+    if not best then return steps end
+    local later
+    best, later = deferVisits(best, steps, player, cost, pinKey, former, function(base, share)
+        ns.tourProgress = math.min(0.99, 0.6 + 0.4 * (base + share))
+    end)
+    local route, order, pick, leg = best.route, best.order, best.pick, best.leg
 
     -- The walk inside each farm is measured now, while the guide still stands.
     for index, unit in ipairs(route.units) do
@@ -748,12 +997,36 @@ function ns.FindRoute(steps, player, cost, pinKey)
         legs[index] = leg(left, right)
         left = right
     end
+    for _, stop in ipairs(steps) do stop.later = nil end
+    for stop in pairs(former) do stop.parked = nil end
+    for index, point in ipairs(later) do
+        local stop = point.stop
+        if stop.kind == "visit" then
+            applyChoice(stop, { entry = point.entry })
+            stop.travelSeconds = nil
+            stop.parked = true
+            -- The quest step next to it says where the visit belongs.
+            for after = index + 1, #later do
+                if later[after].stop.kind ~= "visit" then
+                    stop.later = { key = ns.StepKey(later[after].stop) }
+                    break
+                end
+            end
+            for before = index - 1, 1, -1 do
+                if stop.later then break end
+                if later[before].stop.kind ~= "visit" then
+                    stop.later = { key = ns.StepKey(later[before].stop), after = true }
+                end
+            end
+            route.rest[#route.rest + 1] = stop
+        end
+    end
     for index, unit in ipairs(route.units) do
         if not unit.dungeonId then applyChoice(unit.lead, unit.choices[pick[index]]) end
         for _, stop in ipairs(unit.stops) do stop.travelSeconds = nil end
         if legs[index] < UNREACHABLE then unit.stops[1].travelSeconds = legs[index] end
     end
-    return ns.PlaceDungeonRuns(writeRoute(route, order))
+    return ns.PlaceDungeonRuns(ns.PlaceLaterVisits(writeRoute(route, order)))
 end
 
 -- Remembers the finished order, so the next rebuild can start from it.
@@ -768,6 +1041,11 @@ function ns.RememberRoute(steps)
         end
     end
     ns.routeMemory = memory
+    local later = {}
+    for _, stop in ipairs(steps or {}) do
+        if stop.later and stop.parked then later[stop.visitKey] = stop.later end
+    end
+    ns.laterVisits = later
 end
 
 -- A rebuild shows the former order right away. Otherwise the list would jump to a

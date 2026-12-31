@@ -645,6 +645,10 @@ function ns.VisitStops(player)
     return stops
 end
 
+function ns.FlightMasters()
+    return catalog.flight
+end
+
 function ns.IsCapitalAuctioneer(npcId)
     return type(npcId) == "number" and catalog.auctionNpcs[npcId] == true
 end
