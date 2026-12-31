@@ -504,6 +504,8 @@ function ns.ToggleGuideEnd(key)
     if ns.GuideEnd() == key then
         ns.SetGuideEnd(nil)
     else
+        -- One stop cannot be both ends of the guide.
+        if type(key) == "string" and ns.GuideStart() == "visit\031" .. key then ns.ClearGuideStart() end
         ns.SetGuideEnd(key)
     end
 end
@@ -977,6 +979,24 @@ function ns.RecalculateFromStep(index)
     }
     ns.routeFrom = nil
     ns.RequestRefresh("plan")
+end
+
+-- Starts the guide at this step, or lets it start anywhere again when it already does.
+function ns.ToggleGuideStart(stop, active)
+    if not ns.ready or not ns.StepKey then return end
+    if active then
+        ns.SetGuideStart(nil)
+        return
+    end
+    if type(stop) ~= "table" then return end
+    local key = ns.StepKey(stop)
+    for index, step in ipairs(ns.lastPlan and ns.lastPlan.steps or {}) do
+        if ns.StepKey(step) == key then
+            if step.visitKey and ns.GuideEnd() == step.visitKey then ns.CharDB().guideEnd = nil end
+            ns.RecalculateFromStep(index)
+            return
+        end
+    end
 end
 
 function ns.OpenQuestLog(questId)

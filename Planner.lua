@@ -531,6 +531,68 @@ function ns.StepWaits(pool)
     end
 end
 
+-- Finds the step the guide can start at for a quest or a stop. The second value says
+-- why there is none. The third says whether the guide starts there already.
+function ns.StartReader(steps)
+    steps = steps or {}
+    local waits = ns.StepWaits(steps)
+    local pin = type(ns.GuideStart) == "function" and ns.GuideStart() or nil
+    local byQuest, byVisit, pinned = {}, {}, nil
+    for _, stop in ipairs(steps) do
+        if type(pin) == "string" and ns.StepKey(stop) == pin then pinned = stop end
+        if stop.kind == "visit" then
+            if type(stop.visitKey) == "string" then byVisit[stop.visitKey] = byVisit[stop.visitKey] or stop end
+        elseif stop.kind ~= "level" and type(stop.questId) == "number" then
+            local list = byQuest[stop.questId] or {}
+            byQuest[stop.questId] = list
+            list[#list + 1] = stop
+        end
+    end
+
+    local function pick(questId)
+        local list = byQuest[questId]
+        if not list then return nil end
+        local skipped, reason
+        for _, stop in ipairs(list) do
+            local earlier = waits(stop)[1]
+            if stop.aside then
+                reason = reason or "This quest is on the side."
+            elseif earlier and earlier.questId ~= questId then
+                reason = reason or (earlier.kind == "level" and "Reach level " .. (earlier.requiredLevel or "?") .. " first."
+                    or "Do this first: " .. (earlier.questName or "an earlier quest"))
+            elseif not earlier and stop.skipped then
+                skipped = skipped or stop
+            elseif not earlier and not stop.parked then
+                return stop
+            elseif not earlier and ns.ObjectiveOverCap and ns.ObjectiveOverCap(stop) then
+                reason = reason or "This quest is above the level cap in the options, so it waits for now."
+            end
+        end
+        return skipped, reason
+    end
+
+    -- `ids` is the chain. Its turn-in of the quest before can still be the next step.
+    local function quest(questId, ids)
+        local stop, reason = pick(questId)
+        if not stop then
+            for _, id in ipairs(ids or {}) do
+                if id == questId then break end
+                local why
+                stop, why = pick(id)
+                reason = reason or why
+                if stop then break end
+            end
+        end
+        local active = pinned ~= nil and (pinned == stop or pinned.questId == questId)
+        return stop, not stop and (reason or "This quest has no step in the guide that can be done right now.") or nil, active
+    end
+    local function visit(key)
+        local stop = byVisit[key]
+        return stop, not stop and "This stop is not in the guide right now." or nil, stop ~= nil and stop == pinned
+    end
+    return quest, visit
+end
+
 -- Outdoor accepts of a dungeon quest come before the one run. Inside order is
 -- only the list under that entrance. A later run starts only when an outdoor
 -- turn-in unlocks a new inside step.

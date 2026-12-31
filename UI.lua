@@ -2125,11 +2125,65 @@ local function areaZoneName(areaId)
     return nil
 end
 
+-- The button that starts the guide at a quest or a stop. It is the last thing in every
+-- line of My Plan, so all of them stand in one column.
+function ns.NewStartButton(row)
+    local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    button:SetSize(48, 18)
+    button:SetPoint("RIGHT", -4, 0)
+    button:SetText("Start")
+    button:SetDisabledFontObject("GameFontDisableSmall")
+    -- A disabled button still says why it is disabled.
+    if button.SetMotionScriptsWhileDisabled then button:SetMotionScriptsWhileDisabled(true) end
+    button:SetScript("OnClick", function(self)
+        if silent then return end
+        GameTooltip:Hide()
+        ns.ToggleGuideStart(self.stop, self.active)
+    end)
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if self.active then
+            GameTooltip:SetText("Remove starting point", 1, 0.82, 0)
+            GameTooltip:AddLine("The guide starts here. Click to let it start anywhere again.", 1, 1, 1, true)
+        else
+            GameTooltip:SetText("Set as starting point", 1, 0.82, 0)
+            if self.stop then
+                local tag, label = stepCaption(self.stop, false)
+                GameTooltip:AddLine(tag .. ": " .. label, 1, 1, 1, true)
+                GameTooltip:AddLine("The guide starts here until this step is done or removed.", 0.7, 0.7, 0.7, true)
+            else
+                GameTooltip:AddLine(self.reason or "", 1, 0.35, 0.35, true)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return button
+end
+
+function ns.FillStartButton(button, stop, reason, active)
+    button.stop, button.reason, button.active = stop, reason, active
+    local font = active and "GameFontNormalSmall" or "GameFontHighlightSmall"
+    button:SetNormalFontObject(font)
+    button:SetHighlightFontObject(font)
+    if stop or active then button:Enable() else button:Disable() end
+end
+
 local function actionRow(parent)
     local row = CreateFrame("Frame", nil, parent)
     row:SetHeight(26)
     row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     clip(row.name)
+    row.start = ns.NewStartButton(row)
+    row:EnableMouse(true)
+    -- A long line is cut off.
+    row:SetScript("OnEnter", function(self)
+        if not self.label then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.label, 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
     row.edit = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
     row.edit:SetSize(48, 18)
     row.edit:SetText("Edit")
@@ -2194,7 +2248,7 @@ function ns.FillPlanVisit(row, stop)
         row.visitKey = "custom:" .. stop.customId
     end
     row.remove:ClearAllPoints()
-    row.remove:SetPoint("RIGHT", -4, 0)
+    row.remove:SetPoint("RIGHT", row.start, "LEFT", -4, 0)
     row.edit:ClearAllPoints()
     row.ending:ClearAllPoints()
     row.name:ClearAllPoints()
@@ -2213,6 +2267,8 @@ function ns.FillPlanVisit(row, stop)
     local endFont = row.ending.GetFontString and row.ending:GetFontString() or nil
     if endFont then endFont:SetTextColor(1, ending and 0.82 or 1, ending and 0 or 1) end
     local label = stop.label or stop.text or "Visit"
+    row.label = label
+    if row.start.active then label = label .. "  |cffffd100start|r" end
     if ending then label = label .. "  |cffffd100end|r" end
     row.name:SetText(label)
 end
@@ -2227,6 +2283,8 @@ local function placeAction(pool, used, parent, y, stop)
     row:ClearAllPoints()
     row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
     row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -y)
+    local _, visitStart = ns.StartReader(ns.lastPlan and ns.lastPlan.steps)
+    ns.FillStartButton(row.start, visitStart(stop.visitKey or ("custom:" .. tostring(stop.customId))))
     ns.FillPlanVisit(row, stop)
     row:Show()
     return used, y + 26

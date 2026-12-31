@@ -654,11 +654,10 @@ local function questRow()
     row.watch(row.check)
     row.expand = CreateFrame("Button", nil, row)
     row.expand:SetSize(18, 18)
-    row.expand:SetPoint("RIGHT", -6, 0)
+    row.start = ns.NewStartButton(row)
     row.chainLabel = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     row.chainLabel:SetPoint("RIGHT", row.expand, "LEFT", -4, 0)
     row.acceptOnly = newAcceptOnly(row)
-    row.acceptOnly.label:SetPoint("RIGHT", row, "RIGHT", -8, 0)
     row.acceptOnly:SetPoint("RIGHT", row.acceptOnly.label, "LEFT", -2, 0)
     row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     clip(row.name)
@@ -912,6 +911,11 @@ local function paint()
         end)
     end
 
+    -- Only My Plan is about the order of the guide.
+    local onPlan = viewName == "My Plan"
+    local questStart, visitStart
+    if onPlan and ns.lastPlan then questStart, visitStart = ns.StartReader(ns.lastPlan.steps) end
+
     local function drawQuest(quest, indent, zoneLabel)
         painted = painted + 1
         local shaded = painted % 2 == 0
@@ -932,11 +936,26 @@ local function paint()
             row.shade:SetShown(shaded)
             row.hover:Hide()
             row.mark:SetShown(included)
-            row.expand:SetShown(hasChain)
+            row.start:SetShown(onPlan)
+            row.expand:ClearAllPoints()
+            row.acceptOnly.label:ClearAllPoints()
+            local starting = false
+            if onPlan then
+                local stop, reason, active = questStart(quest.openId, quest.ids)
+                if ghost then stop, reason, active = nil, "This quest is no longer in the guide.", false end
+                starting = active
+                ns.FillStartButton(row.start, stop, reason, active)
+                row.expand:SetPoint("RIGHT", row.start, "LEFT", -4, 0)
+                row.acceptOnly.label:SetPoint("RIGHT", row.start, "LEFT", -8, 0)
+            else
+                row.expand:SetPoint("RIGHT", -6, 0)
+                row.acceptOnly.label:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+            end
             paintExpand(row.expand, chainOpen)
             row.chainLabel:SetShown(hasChain)
             fillAcceptOnly(row.acceptOnly, quest, not hasChain and not fixed)
             local beside, side, gap = row, "RIGHT", -8
+            if onPlan then beside, side, gap = row.start, "LEFT", -8 end
             if hasChain then
                 row.chainLabel:SetText(string.format("%d/%d%s", quest.openIndex, quest.total, quest.branched and " · Branch" or ""))
                 local tone = included and GOLD or GRAY
@@ -949,7 +968,8 @@ local function paint()
                 finished = quest.finished, blocked = blocked, pending = quest.kind == "log" and quest.logged,
             })
             putName(row, putState(row, state, beside, side, gap))
-            row.name:SetText(titleText(quest.level, quest.openId, quest.name, fixed or ghost))
+            row.name:SetText(titleText(quest.level, quest.openId, quest.name, fixed or ghost)
+                .. (starting and "  |cffffd100start|r" or ""))
             row.check:SetChecked(included)
             if usable then row.check:Enable() else row.check:Disable() end
         end)
@@ -1047,7 +1067,12 @@ local function paint()
         if opened then
             for _, stop in ipairs(group.stops) do
                 addLine(stop.start and startLine or visitLine, "visit:" .. stop.visitKey, 0, ROW_ACTION, function(row)
-                    if stop.start then row.name:SetText(stop.label) else ns.FillPlanVisit(row, stop) end
+                    if stop.start then
+                        row.name:SetText(stop.label)
+                        return
+                    end
+                    ns.FillStartButton(row.start, visitStart(stop.visitKey))
+                    ns.FillPlanVisit(row, stop)
                 end)
             end
         end
