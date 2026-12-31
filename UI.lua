@@ -2324,6 +2324,7 @@ function ns.PlanVisits(plan)
                 if text ~= name then text = name .. ": " .. text end
                 local place = ns.VisitPlace and ns.VisitPlace(stop) or nil
                 if place then text = string.format("%s (%s)", text, place) end
+                if stop.note then text = text .. ": " .. stop.note end
                 stops[#stops + 1] = { visitKey = stop.visitKey, label = text, areaId = stop.areaId }
             end
         end
@@ -2381,8 +2382,14 @@ function selectUi.scroll(description)
     end
 end
 
-function selectUi.npcLabel(npc, selected)
+function selectUi.npcText(npc)
     local text = string.format("%s (%s)", npc.name or "NPC", npc.place or npc.zone or "No zone")
+    if npc.teaches then text = text .. ": " .. npc.teaches end
+    return text
+end
+
+function selectUi.npcLabel(npc, selected)
+    local text = selectUi.npcText(npc)
     if selected then return "|cff8c8c8c" .. text .. "|r" end
     return text
 end
@@ -2501,7 +2508,7 @@ function selectUi.openClassic(anchor)
                 local key = (anchor.keyPrefix or "") .. npc.npcId
                 local on = ns.UtilitySelected and ns.UtilitySelected(key) or false
                 local info = UIDropDownMenu_CreateInfo()
-                info.text = string.format("%s (%s)", npc.name or "NPC", npc.place or npc.zone or "No zone")
+                info.text = selectUi.npcText(npc)
                 info.checked = on and true or false
                 info.disabled = on and true or false
                 info.colorCode = on and "|cff8c8c8c" or nil

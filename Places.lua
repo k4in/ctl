@@ -44,10 +44,57 @@ local PROF_RULES = {
 local PROF_NAME = {}
 for _, rule in ipairs(PROF_RULES) do PROF_NAME[rule.skill] = rule.name end
 
+-- Weapon skills and the classes that can learn them on WoW Forever. Rogues with
+-- one-handed axes and druids with polearms are new there.
+-- Source: AllTheThings, its WoW Forever data. The trainers match Shortest Path Forever.
+local WEAPON_SKILLS = {
+    { key = "axe1", name = "1H Axes", classes = "WARRIOR PALADIN HUNTER ROGUE SHAMAN" },
+    { key = "axe2", name = "2H Axes", classes = "WARRIOR PALADIN HUNTER SHAMAN" },
+    { key = "mace1", name = "1H Maces", classes = "WARRIOR PALADIN ROGUE PRIEST SHAMAN DRUID" },
+    { key = "mace2", name = "2H Maces", classes = "WARRIOR PALADIN SHAMAN DRUID" },
+    { key = "sword1", name = "1H Swords", classes = "WARRIOR PALADIN HUNTER ROGUE MAGE WARLOCK" },
+    { key = "sword2", name = "2H Swords", classes = "WARRIOR PALADIN HUNTER" },
+    { key = "polearm", name = "Polearms", classes = "WARRIOR PALADIN HUNTER DRUID" },
+    { key = "staff", name = "Staves", classes = "WARRIOR HUNTER PRIEST SHAMAN MAGE WARLOCK DRUID" },
+    { key = "dagger", name = "Daggers", classes = "WARRIOR HUNTER ROGUE PRIEST SHAMAN MAGE WARLOCK DRUID" },
+    { key = "fist", name = "Fist Weapons", classes = "WARRIOR HUNTER ROGUE SHAMAN DRUID" },
+    { key = "bow", name = "Bows", classes = "WARRIOR HUNTER ROGUE" },
+    { key = "crossbow", name = "Crossbows", classes = "WARRIOR HUNTER ROGUE" },
+    { key = "gun", name = "Guns", classes = "WARRIOR HUNTER ROGUE" },
+    { key = "thrown", name = "Thrown", classes = "WARRIOR HUNTER ROGUE" },
+}
+local WEAPON_MASTERS = {
+    [2704] = "axe1 axe2 bow staff thrown", -- Hanashi, Orgrimmar
+    [11865] = "axe1 axe2 mace1 mace2 fist gun", -- Buliwyf Stonehand, Ironforge
+    [11866] = "bow dagger fist staff thrown", -- Ilyenia Moonfire, Darnassus
+    [11867] = "sword1 sword2 crossbow dagger polearm staff", -- Woo Ping, Stormwind
+    [11868] = "axe1 axe2 bow dagger fist thrown", -- Sayoc, Orgrimmar
+    [11869] = "mace1 mace2 gun staff", -- Ansekhwa, Thunder Bluff
+    [11870] = "sword1 sword2 crossbow dagger polearm", -- Archibald, Undercity
+    [13084] = "crossbow dagger thrown", -- Bixi Wobblebonk, Ironforge
+}
+
+local function hasWord(list, word)
+    return type(list) == "string" and type(word) == "string"
+        and (" " .. list .. " "):find(" " .. word .. " ", 1, true) ~= nil
+end
+
+-- What this weapon master can teach the class, as one line, or nil when it is nothing.
+function ns.WeaponSkillText(npcId, classFile)
+    local taught = WEAPON_MASTERS[npcId]
+    if not taught then return nil end
+    local names = {}
+    for _, skill in ipairs(WEAPON_SKILLS) do
+        if hasWord(taught, skill.key) and hasWord(skill.classes, classFile) then names[#names + 1] = skill.name end
+    end
+    return names[1] and table.concat(names, ", ") or nil
+end
+
 local catalog = {
     ready = false,
     flight = {},
     class = {},
+    weapon = {},
     prof = {},
     auction = {},
     auctionNpcs = {},
@@ -270,6 +317,14 @@ local function considerNpc(id)
     end
     local areaId, x, y = npcPoint(id)
     if not areaId then return end
+    if WEAPON_MASTERS[id] then
+        local skills = ns.WeaponSkillText(id, CLASS_FILE)
+        if skills and type(ns.FactionAllows) == "function" and ns.FactionAllows(faction) then
+            local entry = remember(catalog.weapon, id, areaId, x, y)
+            if entry then entry.teaches = skills end
+        end
+        return
+    end
     local capital = ns.CapitalArea(areaId)
     local subName
     if type(NpcDB.GetRaw) == "function" then
@@ -314,6 +369,7 @@ local function byName(a, b)
 local function finishCatalog()
     table.sort(catalog.flight, byName)
     table.sort(catalog.class, byName)
+    table.sort(catalog.weapon, byName)
     for _, list in pairs(catalog.prof) do table.sort(list, byName) end
     catalog.ready = true
     if ns.lastPlan and ns.RequestRefresh then ns.RequestRefresh("plan") end
@@ -426,7 +482,7 @@ function ns.UtilityMenu(query)
             local subzone = ns.SubAreaName(npcSubArea(entry), zone)
             local matched = true
             if type(query) == "string" and query ~= "" and type(ns.CatalogMatch) == "function" then
-                matched = ns.CatalogMatch(query, { entry.name, zone, subzone }, { entry.npcId }, zone)
+                matched = ns.CatalogMatch(query, { entry.name, zone, subzone or "", entry.teaches }, { entry.npcId }, zone)
             end
             if matched then
                 shown[#shown + 1] = {
@@ -436,6 +492,7 @@ function ns.UtilityMenu(query)
                     zone = zone,
                     subzone = subzone,
                     place = placeText(zone, subzone, entry.x, entry.y),
+                    teaches = entry.teaches,
                 }
             end
         end
@@ -454,6 +511,7 @@ function ns.UtilityMenu(query)
     local visitTip = "The stop leaves the guide when you talk to them or reach the pin. You can add it again afterwards."
     addMenu("Flight masters", "flight:", present(catalog.flight), visitTip)
     addMenu("Class trainers", "class:", present(catalog.class), visitTip)
+    addMenu("Weapon masters", "weapon:", present(catalog.weapon), visitTip)
     local known = type(ns.KnownProfessions) == "function" and ns.KnownProfessions() or nil
     local skills = {}
     for skill in pairs(catalog.prof) do skills[#skills + 1] = skill end
@@ -570,6 +628,7 @@ function ns.VisitStops(player)
                     local entry
                     if kind == "flight" then entry = findEntry(catalog.flight, npcId)
                     elseif kind == "class" then entry = findEntry(catalog.class, npcId)
+                    elseif kind == "weapon" then entry = findEntry(catalog.weapon, npcId)
                     elseif kind == "prof" then
                         for _, list in pairs(catalog.prof) do
                             entry = findEntry(list, npcId)
@@ -580,10 +639,12 @@ function ns.VisitStops(player)
                         local category = "Visit"
                         if kind == "flight" then category = "Flight master"
                         elseif kind == "class" then category = "Class trainer"
+                        elseif kind == "weapon" then category = "Weapon master"
                         elseif entry.skill then category = (PROF_NAME[entry.skill] or "Profession") .. " trainer"
                         end
                         local stop = visitStop(key, category, entry.name, entry.areaId, entry.x, entry.y, npcId)
                         stop.subArea = npcSubArea(entry)
+                        stop.note = entry.teaches
                         stops[#stops + 1] = stop
                     end
                 end
@@ -686,6 +747,7 @@ function ns.CompleteVisitNpc(npcId)
     end
     if drop("flight:" .. npcId) then return end
     if drop("class:" .. npcId) then return end
+    if drop("weapon:" .. npcId) then return end
     if drop("prof:" .. npcId) then return end
     if ns.IsCapitalAuctioneer(npcId) then drop("auction") end
 end
