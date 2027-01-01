@@ -493,6 +493,7 @@ function ns.UtilityMenu(query)
                     subzone = subzone,
                     place = placeText(zone, subzone, entry.x, entry.y),
                     teaches = entry.teaches,
+                    known = list == catalog.flight and ns.FlightKnown(entry.npcId) or nil,
                 }
             end
         end
@@ -509,7 +510,8 @@ function ns.UtilityMenu(query)
         end
     end
     local visitTip = "The stop leaves the guide when you talk to them or reach the pin. You can add it again afterwards."
-    addMenu("Flight masters", "flight:", present(catalog.flight), visitTip)
+    addMenu("Flight masters", "flight:", present(catalog.flight),
+        "The stop leaves the guide when you talk to them. Flight paths you already have cannot be added.")
     addMenu("Class trainers", "class:", present(catalog.class), visitTip)
     addMenu("Weapon masters", "weapon:", present(catalog.weapon), visitTip)
     local known = type(ns.KnownProfessions) == "function" and ns.KnownProfessions() or nil
@@ -614,7 +616,9 @@ function ns.VisitStops(player)
             if on == true and type(key) == "string" and key ~= "auction" then
                 local kind, idText = key:match("^(%a+):(%d+)$")
                 local npcId = tonumber(idText)
-                if kind == "dungeon" then
+                if kind == "flight" and ns.FlightKnown(npcId) then
+                    utility[key] = nil
+                elseif kind == "dungeon" then
                     local door = dungeonEntry(npcId)
                     local places = door and door.places
                     local place = type(places) == "table" and places[1] or nil
@@ -789,6 +793,9 @@ function ns.CompleteVisitsHere()
                         clearVisitSkip("custom:" .. stop.customId)
                         removed = ns.RemoveCustom(stop.customId, "visit") and true or false
                     end
+                elseif ns.FlightVisit(stop) then
+                    -- Only talking teaches a flight path. Walking past does not.
+                    removed = false
                 elseif type(stop.visitKey) == "string" and utilitySelected(stop.visitKey) and type(ns.SetUtility) == "function" then
                     clearVisitSkip(stop.visitKey)
                     ns.SetUtility(stop.visitKey, false, "visit")
@@ -810,6 +817,24 @@ function ns.VisitNpcId(unit)
     local ok, guid = pcall(UnitGUID, unit or "npc")
     if not ok then return nil end
     return npcIdFromGuid(plain(guid))
+end
+
+-- The flight master the character is talking to, or the closest one in the zone.
+function ns.FlightMasterHere()
+    for _, unit in ipairs({ "npc", "target" }) do
+        local npcId = ns.VisitNpcId(unit)
+        if npcId and findEntry(catalog.flight, npcId) then return npcId end
+    end
+    local location = type(ns.PlayerLocation) == "function" and ns.PlayerLocation() or nil
+    if type(location) ~= "table" or type(location.x) ~= "number" or type(location.y) ~= "number" then return nil end
+    local best, bestGap
+    for _, entry in ipairs(catalog.flight) do
+        if entry.areaId == location.areaId then
+            local gap = (entry.x - location.x) ^ 2 + (entry.y - location.y) ^ 2
+            if gap <= 4 and (not bestGap or gap < bestGap) then best, bestGap = entry.npcId, gap end
+        end
+    end
+    return best
 end
 
 function ns.CustomZoneGroups()
@@ -865,14 +890,37 @@ if type(CreateFrame) == "function" then
     watch:RegisterEvent("TAXIMAP_OPENED")
     watch:RegisterEvent("TRAINER_SHOW")
     watch:RegisterEvent("AUCTION_HOUSE_SHOW")
-    watch:SetScript("OnEvent", function(_, event)
+    watch:RegisterEvent("UI_INFO_MESSAGE")
+    watch:SetScript("OnEvent", function(_, event, first, second)
         if not ns.ready then return end
+        if event == "UI_INFO_MESSAGE" then
+            -- The first talk only brings this message, without any window.
+            local text = plain(type(second) == "string" and second or first)
+            if type(ERR_NEWTAXIPATH) == "string" and text == ERR_NEWTAXIPATH then
+                local npcId = ns.FlightMasterHere()
+                if npcId then
+                    ns.LearnFlight(npcId)
+                    ns.CompleteVisitNpc(npcId)
+                    if ns.RequestRefresh then ns.RequestRefresh("visit") end
+                end
+            end
+            return
+        end
         if event == "AUCTION_HOUSE_SHOW" then
             ns.CompleteVisitAuction()
             return
         end
         local npcId = ns.VisitNpcId("npc")
-        if npcId then ns.CompleteVisitNpc(npcId) end
+        if npcId then
+            if event == "TAXIMAP_OPENED" then ns.LearnFlight(npcId) end
+            ns.CompleteVisitNpc(npcId)
+        end
+        -- Shortest Path reads the flight map in the same moment.
+        if event == "TAXIMAP_OPENED" and C_Timer and C_Timer.After then
+            C_Timer.After(0.5, function()
+                if ns.CheckFlights() and ns.RequestRefresh then ns.RequestRefresh("visit") end
+            end)
+        end
     end)
     local elapsed = 0
     watch:SetScript("OnUpdate", function(_, delta)

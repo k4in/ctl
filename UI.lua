@@ -2443,12 +2443,13 @@ end
 function selectUi.npcText(npc)
     local text = string.format("%s (%s)", npc.name or "NPC", npc.place or npc.zone or "No zone")
     if npc.teaches then text = text .. ": " .. npc.teaches end
+    if npc.known then text = text .. " - Known" end
     return text
 end
 
 function selectUi.npcLabel(npc, selected)
     local text = selectUi.npcText(npc)
-    if selected then return "|cff8c8c8c" .. text .. "|r" end
+    if selected or npc.known then return "|cff8c8c8c" .. text .. "|r" end
     return text
 end
 
@@ -2461,12 +2462,12 @@ function selectUi.addNpc(parent, npc, keyPrefix, tip)
         return ns.UtilitySelected and ns.UtilitySelected(key) or false
     end
     local entry = parent:CreateCheckbox(selectUi.npcLabel(npc, selected()), selected, function()
-        if selected() or not ns.SetUtility then return end
+        if selected() or npc.known or not ns.SetUtility then return end
         ns.SetUtility(key, true)
     end)
     if type(entry) ~= "table" and type(entry) ~= "userdata" then return end
     if type(entry.SetEnabled) == "function" then
-        entry:SetEnabled(function() return not selected() end)
+        entry:SetEnabled(function() return not selected() and not npc.known end)
     end
     if type(tip) == "string" and tip ~= "" and type(entry.SetTooltip) == "function" then
         entry:SetTooltip(function(tooltip)
@@ -2568,10 +2569,10 @@ function selectUi.openClassic(anchor)
                 local info = UIDropDownMenu_CreateInfo()
                 info.text = selectUi.npcText(npc)
                 info.checked = on and true or false
-                info.disabled = on and true or false
-                info.colorCode = on and "|cff8c8c8c" or nil
+                info.disabled = (on or npc.known) and true or false
+                info.colorCode = (on or npc.known) and "|cff8c8c8c" or nil
                 info.func = function()
-                    if on or not ns.SetUtility then return end
+                    if on or npc.known or not ns.SetUtility then return end
                     ns.SetUtility(key, true)
                 end
                 UIDropDownMenu_AddButton(info, level)

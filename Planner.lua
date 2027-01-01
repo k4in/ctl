@@ -2705,6 +2705,7 @@ function ns.ScheduleTour(plan, player, pinKey)
         return
     end
 
+    if ns.CheckFlights then ns.CheckFlights() end
     local cache = ns.travelCache
     if type(cache) ~= "table" then
         cache = {}
